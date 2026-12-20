@@ -238,13 +238,22 @@ was not tried.
 
 ## Metadata (R-21, R-22)
 
-The shared control connection follows the stream properties of every group's stream
-(`Stream.OnProperties`): `title`, `artist` (list, joined with ", "), `album` and `artUrl`.
+A control connection of its own follows the stream properties of every stream
+(`Server.GetStatus` on connect, then `Stream.OnProperties` and `Stream.OnUpdate`): `title`,
+`artist` (list, joined with ", "), `album` and `artUrl`. It also follows which group plays which
+stream (`Group.OnStreamChanged`, `Server.OnUpdate`); for notifications that do not say enough,
+such as a client that connects, it asks for the whole status again. Each client gets the
+metadata of its group's stream. The connection is retried with backoff (1 s, doubling up to
+60 s).
 
 While a session is playing, changes are sent as now-playing metadata in the running session,
-without restarting audio. Without a title, the receiver shows the stream name. Album art is
-fetched from `artUrl` (http/https only, at most 1 MiB, 5 s timeout) and sent if the receiver
-accepts artwork.
+without restarting audio. A session that starts sends what is playing with its first audio
+packet. A stream without title, artist and album sends nothing. Album art is fetched from
+`artUrl` when it changes (http only, at most 1 MiB, 5 s timeout, JPEG or PNG by content) and
+sent as `SET_PARAMETER` with the image's content type and the same `RTP-Info` header. Snapserver
+serves the art of its streams over its own HTTP server, so plain HTTP covers it; HTTPS would need
+a TLS library in the static binary and is not supported. Art that cannot be fetched is skipped
+and logged at debug level.
 
 Metadata is sent as `SET_PARAMETER` with `Content-Type: application/x-dmap-tagged` and an
 `RTP-Info: rtptime=<RTP time of the next packet>` header, after the first audio packet.
@@ -252,7 +261,8 @@ Metadata is sent as `SET_PARAMETER` with `Content-Type: application/x-dmap-tagge
 (including non-ASCII text) then appear in the HEOS now-playing data, and a change applies within
 about 2 s without interrupting audio. `cidermill-airplay`'s `push_now_playing` sends no
 `RTP-Info`, so snapplay builds this request itself until the library supports it (proposed
-upstream). **To verify:** the front display and album art.
+upstream). A refused request is logged once per session as a warning and does not end the
+session. **To verify:** the front display and album art.
 
 ## Volume (R-23)
 
