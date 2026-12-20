@@ -12,6 +12,13 @@ anyhow = "1.0.105"
 cidermill-airplay = "=0.8.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 mdns-sd = "0.23.1"
-tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+rubato = "=5.1.1"
+serde_json = "=1.0.157"
+snapcast-client = "=0.18.2"
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "net", "io-util"] }
+tokio-util = { version = "0.7.20", default-features = false }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[dev-dependencies]
+tokio = { version = "=1.54.2", features = ["io-util", "macros", "rt", "test-util", "net"] }

@@ -1,0 +1,314 @@
+// Copyright (c) 2026 Jan Holthuis <jan.holthuis@rub.de>
+//
+// This program is free software: you can redistribute it and/or modify it under the terms of the
+// GNU General Public License as published by the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+// without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
+// the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with this program. If
+// not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0
+
+//! An AirPlay 2 session with one receiver: realtime ALAC audio and volume.
+//!
+//! The AirPlay library is blocking, so every session runs on a thread of its own and is driven
+//! through channels.
+
+use std::collections::VecDeque;
+use std::net::{IpAddr, UdpSocket};
+use std::sync::mpsc as std_mpsc;
+use std::time::{Duration, Instant};
+
+use cidermill_airplay::audio::{
+    Action, AudioSendConfig, AudioSendState, RealtimeAction, RealtimeSender, StreamFormat,
+    StreamType, TimingMode,
+};
+use cidermill_airplay::pairing::TransientStyle;
+use cidermill_airplay::{Auth, ControlChannel, NtpTimestamp, OsRng};
+use tokio::sync::mpsc;
+
+use crate::audio::{FRAMES_PER_PACKET, Packet, SAMPLE_RATE};
+
+/// How far ahead of playback audio is sent, as declared to the receiver. The receiver adds
+/// 0.25 s of its own. Below about 1 s, the Denon played unreliably.
+pub const LATENCY: Duration = Duration::from_secs(1);
+
+/// Time limit for connecting and for every request on the control connection.
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Most audio held for the receiver, in packets (2 s); older audio is dropped.
+const MAX_QUEUED: usize = 2 * SAMPLE_RATE as usize / FRAMES_PER_PACKET;
+
+/// Audio held before playing starts, and again after the queue ran dry, in packets (about
+/// 200 ms). Snapcast audio comes in chunks of some tens of milliseconds, but a packet is sent
+/// every 8 ms: without this cushion, every gap between two chunks would be a dropout.
+const CUSHION: usize = SAMPLE_RATE as usize / 5 / FRAMES_PER_PACKET;
+
+/// How long the thread sleeps at most while there is nothing to do.
+const IDLE_SLEEP: Duration = Duration::from_millis(5);
+
+/// Where a receiver accepts AirPlay connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    /// Its address.
+    pub address: IpAddr,
+    /// Its AirPlay port.
+    pub port: u16,
+}
+
+/// What a running session is told.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Control {
+    /// Audio to play next. Audio sent before the session plays is dropped.
+    Audio(Packet),
+    /// A new volume in dB.
+    Volume(f64),
+    /// End the session.
+    Stop,
+}
+
+/// What a session reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    /// The receiver accepted the stream; audio is being sent.
+    Playing,
+    /// The session ended. Nothing is reported after this.
+    Ended(End),
+}
+
+/// Why a session ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// It was told to stop.
+    Stopped,
+    /// The receiver ended it, most likely because another sender took over.
+    Preempted,
+    /// It failed.
+    Failed(String),
+}
+
+/// The bridge's side of a session.
+#[derive(Debug)]
+pub struct SessionHandle {
+    control: std_mpsc::Sender<Control>,
+    status: mpsc::UnboundedReceiver<Status>,
+}
+
+/// The session's side of a [`SessionHandle`].
+#[derive(Debug)]
+pub struct SessionSide {
+    /// What the session is told.
+    pub control: std_mpsc::Receiver<Control>,
+    /// What it reports.
+    pub status: mpsc::UnboundedSender<Status>,
+}
+
+impl SessionHandle {
+    /// A connected pair of handle and session side, for a session driven by something else.
+    #[must_use]
+    pub fn pair() -> (Self, SessionSide) {
+        let (control, control_rx) = std_mpsc::channel();
+        let (status_tx, status) = mpsc::unbounded_channel();
+        (
+            Self { control, status },
+            SessionSide {
+                control: control_rx,
+                status: status_tx,
+            },
+        )
+    }
+
+    /// Tells the session `control`. Returns `false` once the session has ended.
+    pub fn send(&self, control: Control) -> bool {
+        self.control.send(control).is_ok()
+    }
+
+    /// The next status. `None` once the session is gone; it reports [`Status::Ended`] first,
+    /// unless it panicked.
+    pub async fn status(&mut self) -> Option<Status> {
+        self.status.recv().await
+    }
+
+    /// Stops the session and waits until it has ended, at most `timeout`.
+    pub async fn stop(mut self, timeout: Duration) -> Option<End> {
+        self.send(Control::Stop);
+        tokio::time::timeout(timeout, async {
+            while let Some(status) = self.status().await {
+                if let Status::Ended(end) = status {
+                    return Some(end);
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+}
+
+/// Starts a session with the receiver at `target` on a thread of its own. The receiver is set to
+/// `volume` dB before it plays, if given.
+#[must_use]
+pub fn start(target: Target, volume: Option<f64>) -> SessionHandle {
+    let (handle, side) = SessionHandle::pair();
+    let span = tracing::Span::current();
+    let spawned = std::thread::Builder::new()
+        .name("airplay".to_owned())
+        .spawn(move || {
+            let _entered = span.enter();
+            let end = run(target, volume, &side.control, &side.status)
+                .unwrap_or_else(|err| End::Failed(err.to_string()));
+            let _ = side.status.send(Status::Ended(end));
+        });
+    if let Err(err) = spawned {
+        // The side was moved into the closure that failed to start, so the handle reports the
+        // end as a closed channel.
+        tracing::error!("Failed to start the AirPlay thread: {err}");
+    }
+    handle
+}
+
+/// Runs the session until it ends.
+fn run(
+    target: Target,
+    mut volume: Option<f64>,
+    control: &std_mpsc::Receiver<Control>,
+    status: &mpsc::UnboundedSender<Status>,
+) -> cidermill_airplay::Result<End> {
+    let mut channel = ControlChannel::builder(target.address.to_string())
+        .port(target.port)
+        .timeout(TIMEOUT)
+        .connect()?;
+    channel.authenticate(Auth::Transient(TransientStyle::Ios26), &mut OsRng)?;
+    // Holds the timing server, which answers the receiver's clock requests.
+    let _session = channel.start_media_session()?;
+
+    let local = channel.connection().local_ip();
+    let data = UdpSocket::bind((local, 0))?;
+    let control_socket = UdpSocket::bind((local, 0))?;
+    control_socket.set_nonblocking(true)?;
+    let config = AudioSendConfig::generate(
+        channel.connection(),
+        StreamType::Realtime,
+        StreamFormat::ALAC_44100_16_STEREO,
+        control_socket.local_addr()?.port(),
+        TimingMode::Ntp,
+        &mut OsRng,
+    );
+    let mut state = AudioSendState::new(config);
+    let latency_frames =
+        u32::try_from(LATENCY.as_millis() * u128::from(SAMPLE_RATE) / 1000).unwrap_or(u32::MAX);
+
+    let clock = Instant::now();
+    let mut sender: Option<RealtimeSender> = None;
+    let mut queue: VecDeque<Packet> = VecDeque::new();
+    let silence: Packet = vec![0; FRAMES_PER_PACKET * 2];
+    let mut stopping = false;
+    let mut primed = false;
+    let mut underruns: u64 = 0;
+    let mut overflow_logged = false;
+    let mut buffer = [0u8; 2048];
+    loop {
+        loop {
+            match control.try_recv() {
+                Ok(Control::Audio(packet)) => {
+                    if sender.is_none() || stopping {
+                        continue;
+                    }
+                    queue.push_back(packet);
+                    if queue.len() > MAX_QUEUED {
+                        queue.pop_front();
+                        if !std::mem::replace(&mut overflow_logged, true) {
+                            tracing::warn!("Audio arrives faster than it is played, dropping some");
+                        }
+                    }
+                }
+                Ok(Control::Volume(db)) => {
+                    volume = Some(db);
+                    if sender.is_some() {
+                        state.set_volume(db);
+                    }
+                }
+                Ok(Control::Stop) | Err(std_mpsc::TryRecvError::Disconnected) => {
+                    if !std::mem::replace(&mut stopping, true) {
+                        state.stop();
+                    }
+                    break;
+                }
+                Err(std_mpsc::TryRecvError::Empty) => break,
+            }
+        }
+
+        let now = clock.elapsed();
+        match state.poll(now) {
+            Action::Send { request, .. } => {
+                let response = channel.session_request(request)?;
+                state.on_response(&response)?;
+            }
+            Action::ConnectData { data_port, .. } => {
+                data.connect((target.address, data_port))?;
+                state.data_connected();
+            }
+            Action::StartStreaming { .. } => {
+                sender = Some(
+                    RealtimeSender::from_state(&state, target.address, now)?
+                        .with_latency_frames(latency_frames),
+                );
+                // Before the first audio packet, so that the receiver never plays at the volume
+                // it had before.
+                if let Some(volume) = volume {
+                    state.set_volume(volume);
+                }
+                let _ = status.send(Status::Playing);
+            }
+            Action::Finished => return Ok(End::Stopped),
+            Action::Failed {
+                reason,
+                step,
+                status: code,
+            } => return Ok(End::Failed(format!("{step:?} failed ({code:?}): {reason}"))),
+            _ => {
+                let Some(sender) = sender.as_mut().filter(|_| !stopping) else {
+                    std::thread::sleep(IDLE_SLEEP);
+                    continue;
+                };
+                while let Ok((read, from)) = control_socket.recv_from(&mut buffer) {
+                    sender.receive_control(&buffer[..read], from);
+                }
+                match sender.next_action(now, NtpTimestamp::now()) {
+                    RealtimeAction::Send(out) => {
+                        let _ = control_socket.send_to(out.data, out.to);
+                    }
+                    RealtimeAction::Audio => {
+                        sender.skip_to_backlog(sender.next_packet_due(), now);
+                        if !primed && queue.len() >= CUSHION {
+                            primed = true;
+                        } else if primed && queue.is_empty() {
+                            primed = false;
+                            underruns += 1;
+                            if underruns.is_power_of_two() {
+                                tracing::warn!(underruns, "Audio ran out, playing silence");
+                            }
+                        }
+                        let packet = if primed { queue.pop_front() } else { None };
+                        let bytes = sender.packet(packet.as_deref().unwrap_or(&silence))?;
+                        match data.send(bytes) {
+                            Ok(_) => {}
+                            // The receiver closed the stream's ports: another sender took over.
+                            Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
+                                return Ok(End::Preempted);
+                            }
+                            Err(err) => return Err(err.into()),
+                        }
+                    }
+                    RealtimeAction::Wait(until) => {
+                        std::thread::sleep(until.saturating_sub(now).min(IDLE_SLEEP));
+                    }
+                }
+            }
+        }
+    }
+}
