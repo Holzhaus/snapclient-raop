@@ -32,6 +32,19 @@ const RESAMPLER_CHUNK: usize = 1024;
 /// One packet of interleaved stereo samples in the 16-bit range.
 pub type Packet = Vec<i32>;
 
+/// A packet with the Snapcast timestamp of its first frame, in microseconds of server time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimedPacket {
+    /// Snapcast timestamp of the first frame.
+    pub timestamp: i64,
+    /// The samples.
+    pub samples: Packet,
+}
+
+/// A deviation of a chunk's timestamp from where the previous chunks end, beyond which the
+/// stream counts as restarted: chunks were dropped, or the stream jumped.
+const RESTART_USEC: f64 = 5_000.0;
+
 /// Why a stream cannot be converted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unsupported {
@@ -54,8 +67,15 @@ impl std::error::Error for Unsupported {}
 
 /// Converts interleaved `f32` audio of one format into 44.1 kHz stereo packets.
 pub struct Converter {
+    sample_rate: u32,
     channels: u16,
     resampler: Option<Fft<f32>>,
+    /// Timestamp of the first input frame since the last restart.
+    anchor: Option<f64>,
+    /// Input frames since the last restart.
+    input_frames: u64,
+    /// Output frames handed out in packets since the last restart.
+    output_frames: u64,
     /// Stereo input waiting for a full resampler chunk.
     input: Vec<f32>,
     /// Converted samples waiting for a full packet.
@@ -81,28 +101,79 @@ impl Converter {
         if !(1..=2).contains(&channels) {
             return Err(Unsupported::Channels(channels));
         }
-        let resampler = if sample_rate == SAMPLE_RATE {
-            None
-        } else {
-            let rate =
-                usize::try_from(sample_rate).map_err(|_| Unsupported::SampleRate(sample_rate))?;
-            Some(
-                Fft::new(
-                    rate,
-                    SAMPLE_RATE as usize,
-                    RESAMPLER_CHUNK,
-                    CHANNELS,
-                    FixedSync::Input,
-                )
-                .map_err(|_| Unsupported::SampleRate(sample_rate))?,
-            )
-        };
         Ok(Self {
+            sample_rate,
             channels,
-            resampler,
+            resampler: Self::resampler(sample_rate)?,
+            anchor: None,
+            input_frames: 0,
+            output_frames: 0,
             input: Vec::new(),
             output: Vec::new(),
         })
+    }
+
+    fn resampler(sample_rate: u32) -> Result<Option<Fft<f32>>, Unsupported> {
+        if sample_rate == SAMPLE_RATE {
+            return Ok(None);
+        }
+        let rate =
+            usize::try_from(sample_rate).map_err(|_| Unsupported::SampleRate(sample_rate))?;
+        Fft::new(
+            rate,
+            SAMPLE_RATE as usize,
+            RESAMPLER_CHUNK,
+            CHANNELS,
+            FixedSync::Input,
+        )
+        .map(Some)
+        .map_err(|_| Unsupported::SampleRate(sample_rate))
+    }
+
+    /// Converts `samples`, whose first frame has the Snapcast timestamp `timestamp` µs, and
+    /// returns the packets that are complete, each with the timestamp of its first frame.
+    ///
+    /// A chunk that does not continue where the previous one ended starts the conversion over:
+    /// what was still held is dropped, so that timestamps stay exact.
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    pub fn push_timed(&mut self, samples: &[f32], timestamp: i64) -> Vec<TimedPacket> {
+        let timestamp = timestamp as f64;
+        let expected = self.anchor.map(|anchor| {
+            anchor + self.input_frames as f64 * 1_000_000.0 / f64::from(self.sample_rate)
+        });
+        if expected.is_none_or(|expected| (timestamp - expected).abs() > RESTART_USEC) {
+            if expected.is_some() {
+                tracing::debug!("Audio does not continue where it ended, starting over");
+            }
+            self.restart(timestamp);
+        }
+        self.input_frames += (samples.len() / usize::from(self.channels)) as u64;
+        let anchor = self.anchor.unwrap_or(timestamp);
+        let delay = self.delay_frames() as f64;
+        self.push(samples)
+            .into_iter()
+            .map(|samples| {
+                let frame = self.output_frames as f64 - delay;
+                self.output_frames += FRAMES_PER_PACKET as u64;
+                TimedPacket {
+                    timestamp: (anchor + frame * 1_000_000.0 / f64::from(SAMPLE_RATE)).round()
+                        as i64,
+                    samples,
+                }
+            })
+            .collect()
+    }
+
+    fn restart(&mut self, timestamp: f64) {
+        // The rate was accepted when the converter was made, so this cannot fail.
+        if let Ok(resampler) = Self::resampler(self.sample_rate) {
+            self.resampler = resampler;
+        }
+        self.input.clear();
+        self.output.clear();
+        self.anchor = Some(timestamp);
+        self.input_frames = 0;
+        self.output_frames = 0;
     }
 
     /// Frames, at 44.1 kHz, by which the output lags behind the input.
@@ -225,6 +296,41 @@ mod tests {
             Converter::new(48_000, 0).unwrap_err(),
             Unsupported::Channels(0)
         );
+    }
+
+    #[test]
+    fn packets_carry_the_timestamp_of_their_first_frame() {
+        let mut converter = Converter::new(44_100, 2).unwrap();
+        let chunk = [0.0; 1000];
+        // 500 frames per chunk, 500 / 44.1 kHz = 11338 µs apart.
+        let packets = converter.push_timed(&chunk, 1_000_000);
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].timestamp, 1_000_000);
+        let packets = converter.push_timed(&chunk, 1_011_338);
+        assert_eq!(packets.len(), 1);
+        // The second packet starts at frame 352: 7982 µs in.
+        assert_eq!(packets[0].timestamp, 1_007_982);
+    }
+
+    #[test]
+    fn a_jump_in_the_timestamps_starts_over() {
+        let mut converter = Converter::new(44_100, 2).unwrap();
+        converter.push_timed(&[0.0; 1000], 1_000_000);
+        // 2 s later instead of 11 ms: what was held is dropped.
+        let packets = converter.push_timed(&[0.0; 800], 3_000_000);
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].timestamp, 3_000_000);
+    }
+
+    #[test]
+    fn resampled_packets_account_for_the_delay() {
+        let mut converter = Converter::new(48_000, 2).unwrap();
+        let delay = converter.delay_frames();
+        let packets = converter.push_timed(&[0.0; 4096], 1_000_000);
+        // The first output frames are the resampler's delay, before the first input frame.
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        let expected = 1_000_000 - (delay as f64 * 1_000_000.0 / 44_100.0).round() as i64;
+        assert!((packets[0].timestamp - expected).abs() <= 1, "{packets:?}");
     }
 
     #[test]
