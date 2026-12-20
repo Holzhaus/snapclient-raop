@@ -79,6 +79,7 @@ async fn main() -> anyhow::Result<()> {
             control_port: config.snapserver_control_port,
             sync_volume: config.sync_volume,
             sync_volume_max: config.sync_volume_max,
+            sync: config.sync,
         },
     );
     let (result, ()) = tokio::join!(

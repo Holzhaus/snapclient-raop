@@ -166,11 +166,16 @@ Every Snapcast audio chunk carries a timestamp `ts` in server time. A regular sn
 at `ts + B`, where `B` is the snapserver buffer (`buffer_ms` in the server settings), minus the
 client's latency setting.
 
-`snapcast-client` estimates the offset between local time and server time
-(`SnapClient::time_provider`). snapplay runs the AirPlay timing server for each session (NTP mode)
-and answers the receiver's timing requests with the **Snapcast server time**. The receiver locks
-its playback clock to this clock, so the receiver corrects drift itself. Without the AirPlay clock
-this would not be possible.
+`snapcast-client` estimates the offset between its local steady clock and server time
+(`SnapClient::time_provider`); server time is the steady clock plus that offset. Its timestamps
+mean nothing until the first round of time synchronization is complete (`TimeSyncComplete`, about
+5 s after connecting), so the worker ignores audio until then.
+
+The AirPlay side runs on the bridge's own clock: the timing server answers the receiver with the
+bridge's wall clock, and the receiver locks its playback to it. Each packet is filled with the
+audio that is to be heard, in server time, when the receiver will play that packet. Drift between
+the bridge's clock and the server's is corrected there, frame by frame, so there is no need to
+answer the receiver with server time.
 
 ### Scheduling
 
@@ -192,17 +197,26 @@ play_time = ts + B − client_latency          (same as a regular snapclient, R-
 send_time = play_time − L − 0.25 s
 ```
 
-Samples are converted to RTP time at 44.1 kHz from the first sample of the session. Sync packets
-map RTP time to `play_time` and are sent once per second, as AirPlay senders do.
+The session keeps the audio by `play_time`. A sync packet names the RTP time of the next packet
+as playing, minus the declared latency, at the NTP time given with it; snapplay gives the time that
+packet is due, not the current time, or the receiver would place all audio early by up to a packet
+(**measured** on loopback: 4.6 ms). A packet due at local time `t` is therefore heard at
+`t + L + 0.25 s`, and it is filled with the audio whose `play_time` is that, converted to server
+time. The read position follows: within 0.1 ms it is left alone, up to 5 ms it moves by one frame
+per packet (a frame is repeated or skipped), and beyond that it jumps. Audio missing at its time
+plays as silence. Sync packets are sent once per second, as AirPlay senders do.
+
+**Measured** against `cidermill-airplay`'s receiver on loopback: a marked frame is heard within
+±0.02 ms of its `play_time`.
 
 If `send_time` lies in the past when a chunk arrives, because `B` is too small for `L`, the bridge
-logs once per session that the buffer must be at least `L + 0.25 s + 200 ms`, so 1.5 s with the
-default `L` (R-12). It then plays as soon as possible, shifted by a constant offset, so that the
+logs once per session that the buffer must be at least `L + 0.25 s + 200 ms`, so 1.45 s with the
+default `L`, plus the client's latency setting (R-12). It then plays as soon as possible, shifted by a constant offset, so that the
 sound stays continuous.
 
-With `SNAPPLAY_SYNC=false` (R-13), `play_time = arrival time + L`, independent of the Snapcast
-timestamps. The receiver still follows the bridge's clock, so there is no drift between the
-bridge and the receiver.
+With `SNAPPLAY_SYNC=false` (R-13), the offset from `ts` to `play_time` is fixed when a session's
+audio begins, so that the first audio is heard `L + 0.25 s + 200 ms` after it arrived, and the
+audio stays continuous from there, independent of the snapserver buffer.
 
 `client_latency` is the Snapcast client's latency setting from the server settings, so it can be
 changed in any Snapcast UI.
@@ -215,18 +229,12 @@ changed in any Snapcast UI.
    channels are not supported and are logged.
 3. Frames are cut into packets of 352 frames, converted to 16-bit, encoded as ALAC (LPCM if the
    receiver does not accept ALAC) and encrypted by the AirPlay library.
-4. Packets are sent at their `send_time`. Gaps in the Snapcast timestamps (dropped chunks) are
-   filled with silence of the same length, so that RTP time and server time stay aligned.
+4. Packets are placed by their `play_time`, so a gap in the Snapcast timestamps (dropped chunks)
+   plays as silence of the same length and RTP time and server time stay aligned. A chunk that
+   does not continue where the previous one ended restarts the conversion.
 
 **Measured:** the Denon accepts realtime ALAC at 44.1 kHz, 16 bit, stereo (stream type 96). LPCM
 was not tried.
-
-**Until the scheduling above is in place**, audio is played as it arrives, as with
-`SNAPPLAY_SYNC=false` but without its fixed play time. Snapcast delivers audio in chunks of some
-tens of milliseconds, while a packet goes out every 8 ms, so the session holds a cushion of
-200 ms: it sends silence until that much is queued, and again after the queue ran dry, which is
-logged. At most 2 s are queued; older audio is dropped. **Measured** on loopback: without the
-cushion, a 1 kHz tone lost about 3 % of its cycles to gaps; with it, none.
 
 ## Metadata (R-21, R-22)
 
@@ -361,5 +369,5 @@ standby.
 - Whether snapplay should put a Denon back to standby after a session, which would need
   Denon-specific commands outside AirPlay.
 
-Resolved: `cidermill-airplay`'s `TimingServer::start_on` takes a clock function, so the timing
-server can answer with the Snapcast server time.
+Resolved: the timing server does not need to answer with the Snapcast server time (see
+[Clocks](#clocks-r-11)); `cidermill-airplay`'s `TimingServer::start_on` would allow it.

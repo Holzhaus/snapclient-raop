@@ -21,5 +21,7 @@ pub mod control;
 pub mod discovery;
 pub mod manager;
 pub mod playback;
+pub mod schedule;
 pub mod snapcast;
+pub mod timeline;
 pub mod volume;

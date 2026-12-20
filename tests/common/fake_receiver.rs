@@ -29,6 +29,9 @@ use cidermill_airplay::receiver::{
 };
 use cidermill_airplay::{AirPlayError, OsRng, Result};
 
+/// What a receiver adds to the latency of sync packets with flag 7, in seconds.
+const FLAG7_DELAY: f64 = 0.25;
+
 /// What the receiver was sent, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -36,6 +39,10 @@ pub enum Event {
     Volume(f64),
     /// A decoded audio packet: interleaved samples.
     Audio(Vec<i16>),
+    /// When the first frame of the audio packet just before is heard, in seconds since the Unix
+    /// epoch, by the last sync packet: its NTP time plus the frames since the frame it names,
+    /// plus the 0.25 s a receiver adds to sync packets with flag 7.
+    Heard(f64),
     /// `TEARDOWN`.
     Teardown,
 }
@@ -143,6 +150,10 @@ fn connection(mut stream: TcpStream, config: Arc<ReceiverConfig>, shared: &Share
                         .udp
                         .remove(&setup.data_port)
                         .ok_or_else(|| AirPlayError::InvalidState("no data socket".to_owned()))?;
+                    let control = ports.udp.remove(&setup.control_port).ok_or_else(|| {
+                        AirPlayError::InvalidState("no control socket".to_owned())
+                    })?;
+                    control.set_nonblocking(true)?;
                     let mut audio = RealtimeReceiver::new(setup.shared_key, setup.format)?;
                     let shared = shared.clone();
                     std::thread::spawn(move || {
@@ -154,9 +165,29 @@ fn connection(mut stream: TcpStream, config: Arc<ReceiverConfig>, shared: &Share
                             let Ok(read) = data.recv(&mut datagram) else {
                                 continue;
                             };
+                            let mut sync = [0u8; 256];
+                            while let Ok(read) = control.recv(&mut sync) {
+                                let _ = audio.on_control(&sync[..read]);
+                            }
                             let _ = audio.on_data(&datagram[..read]);
                             while let Ok(Some(packet)) = audio.next_pcm() {
+                                let heard = audio.last_sync().and_then(|sync| {
+                                    let at = sync.ntp.to_system_time()?;
+                                    let at = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+                                    let frames = packet
+                                        .timestamp
+                                        .signed_frames_since(sync.now_without_latency);
+                                    let delay = if sync.flags == 7 { FLAG7_DELAY } else { 0.0 };
+                                    Some(
+                                        at.as_secs_f64()
+                                            + f64::from(frames) / f64::from(packet.sample_rate)
+                                            + delay,
+                                    )
+                                });
                                 shared.record(Event::Audio(packet.samples));
+                                if let Some(heard) = heard {
+                                    shared.record(Event::Heard(heard));
+                                }
                             }
                         }
                     });
