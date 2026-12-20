@@ -80,6 +80,8 @@ pub enum Control {
     Metadata(NowPlaying),
     /// Album art to show on the receiver.
     Artwork(Artwork),
+    /// Remove the album art from the receiver.
+    ClearArtwork,
     /// End the session.
     Stop,
 }
@@ -224,6 +226,7 @@ fn run(
     // they apply from.
     let mut metadata: Option<NowPlaying> = None;
     let mut artwork: Option<Artwork> = None;
+    let mut clear_artwork = false;
     let mut audio_sent = false;
     let mut refused_logged = false;
     let mut stopping = false;
@@ -239,7 +242,14 @@ fn run(
                     }
                 }
                 Ok(Control::Metadata(now_playing)) => metadata = Some(now_playing),
-                Ok(Control::Artwork(image)) => artwork = Some(image),
+                Ok(Control::Artwork(image)) => {
+                    artwork = Some(image);
+                    clear_artwork = false;
+                }
+                Ok(Control::ClearArtwork) => {
+                    artwork = None;
+                    clear_artwork = true;
+                }
                 Ok(Control::Volume(db)) => {
                     volume = Some(db);
                     if sender.is_some() {
@@ -292,7 +302,7 @@ fn run(
                 while let Ok((read, from)) = control_socket.recv_from(&mut buffer) {
                     sender.receive_control(&buffer[..read], from);
                 }
-                if audio_sent && (metadata.is_some() || artwork.is_some()) {
+                if audio_sent && (metadata.is_some() || artwork.is_some() || clear_artwork) {
                     let uri = &state.config().session_uri;
                     let rtp_time = sender.next_timestamp();
                     let requests = metadata
@@ -308,6 +318,9 @@ fn run(
                         .into_iter()
                         .chain(artwork.take().map(|image| {
                             set_parameter(uri, image.format.content_type(), image.data, rtp_time)
+                        }))
+                        .chain(std::mem::take(&mut clear_artwork).then(|| {
+                            set_parameter(uri, NO_ARTWORK_CONTENT_TYPE, Vec::new(), rtp_time)
                         }));
                     for request in requests {
                         let content_type = request.headers.get("Content-Type").map(str::to_owned);
@@ -375,6 +388,9 @@ fn run(
         }
     }
 }
+
+/// The content type that removes the album art from a receiver.
+const NO_ARTWORK_CONTENT_TYPE: &str = "image/none";
 
 /// A `SET_PARAMETER` with now-playing information or artwork, taking effect at `rtp_time`.
 ///

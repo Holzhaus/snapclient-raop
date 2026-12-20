@@ -232,7 +232,9 @@ pub async fn run(
                     if let Some(fetch) = artwork_fetch.take() {
                         fetch.abort();
                     }
-                    output.artwork = None;
+                    // The old art does not belong to the new URL, whether or not its image can
+                    // be fetched.
+                    output.clear_artwork();
                     artwork_fetch = current.art_url.clone().map(|url| {
                         tokio::spawn(async move {
                             let result = artwork::fetch(&url).await;
@@ -434,16 +436,32 @@ impl Output {
     }
 
     fn set_metadata(&mut self, metadata: Metadata) {
-        if self.metadata == metadata {
+        let changed = self.metadata.now_playing() != metadata.now_playing();
+        let shown = !self.metadata.is_empty();
+        self.metadata = metadata;
+        if !changed {
             return;
         }
-        if !metadata.is_empty() {
-            tracing::debug!(title = ?metadata.title, artist = ?metadata.artist, "Now playing");
-            if let Some(session) = &self.session {
-                session.send(Control::Metadata(metadata.now_playing()));
+        if self.metadata.is_empty() {
+            tracing::debug!("Nothing is playing");
+            // A receiver keeps showing the last track until it is told otherwise.
+            if !shown {
+                return;
             }
+        } else {
+            tracing::debug!(title = ?self.metadata.title, artist = ?self.metadata.artist, "Now playing");
         }
-        self.metadata = metadata;
+        if let Some(session) = &self.session {
+            session.send(Control::Metadata(self.metadata.now_playing()));
+        }
+    }
+
+    fn clear_artwork(&mut self) {
+        if self.artwork.take().is_some()
+            && let Some(session) = &self.session
+        {
+            session.send(Control::ClearArtwork);
+        }
     }
 
     fn set_artwork(&mut self, image: Artwork) {

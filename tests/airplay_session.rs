@@ -138,6 +138,16 @@ async fn now_playing_information_reaches_the_receiver() {
         events.contains(&Event::Metadata(next.clone()))
     }));
 
+    // The stream's metadata is cleared.
+    assert!(session.send(Control::Metadata(NowPlaying::default())));
+    assert!(session.send(Control::ClearArtwork));
+    assert!(receiver.wait_for(WAIT, |events| {
+        events.contains(&Event::Metadata(NowPlaying::default()))
+    }));
+    assert!(receiver.wait_for(WAIT, |events| {
+        events.contains(&Event::Artwork("image/none".to_owned(), Vec::new()))
+    }));
+
     // The audio keeps flowing.
     assert!(receiver.wait_for(WAIT, |events| has_audio(events, 0, 0)));
     assert_eq!(session.stop(WAIT).await, Some(End::Stopped));
