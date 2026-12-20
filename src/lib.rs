@@ -15,4 +15,7 @@
 //! Play a Snapcast stream on AirPlay 2 receivers.
 
 pub mod config;
+pub mod control;
 pub mod discovery;
+pub mod manager;
+pub mod snapcast;

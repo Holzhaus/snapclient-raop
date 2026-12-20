@@ -320,6 +320,92 @@ pub async fn run(
     Ok(())
 }
 
+/// mDNS service type of the Snapcast server's stream port.
+pub const SNAPSERVER_SERVICE_TYPE: &str = "_snapcast._tcp.local.";
+
+/// How long to collect Snapcast server announcements before choosing one.
+const SNAPSERVER_COLLECT: Duration = Duration::from_secs(3);
+
+/// How often to repeat the hint to set the server while none is found.
+const SNAPSERVER_HINT_INTERVAL: Duration = Duration::from_secs(30);
+
+/// A Snapcast server found with mDNS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapserver {
+    /// Instance name of the announcement.
+    pub name: String,
+    /// Address of the server.
+    pub address: IpAddr,
+    /// Stream port.
+    pub port: u16,
+}
+
+/// Waits until a Snapcast server announces itself.
+///
+/// Announcements are collected for a few seconds. If there are several servers, the one with the
+/// first name is chosen, so that the choice is stable, and all are logged.
+///
+/// # Errors
+///
+/// The mDNS daemon could not be started.
+pub async fn find_snapserver() -> anyhow::Result<Snapserver> {
+    let daemon = ServiceDaemon::new().context("Failed to start mDNS")?;
+    let browser = daemon
+        .browse(SNAPSERVER_SERVICE_TYPE)
+        .context("Failed to browse for Snapcast servers")?;
+    tracing::info!("Looking for a Snapcast server");
+
+    let mut found: BTreeMap<String, Snapserver> = BTreeMap::new();
+    let mut deadline: Option<Instant> = None;
+    let mut hint = tokio::time::interval_at(
+        Instant::now() + SNAPSERVER_HINT_INTERVAL,
+        SNAPSERVER_HINT_INTERVAL,
+    );
+    let chosen = loop {
+        tokio::select! {
+            () = async {
+                match deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => break Ok(found.values().next().cloned()),
+            _ = hint.tick() => tracing::warn!(
+                "No Snapcast server found yet; set SNAPPLAY_SNAPSERVER_HOST if it does not \
+                 announce itself with mDNS"
+            ),
+            event = browser.recv_async() => match event {
+                Ok(ServiceEvent::ServiceResolved(service)) => {
+                    let Some(address) = service
+                        .addresses
+                        .iter()
+                        .map(mdns_sd::ScopedIp::to_ip_addr)
+                        .min_by_key(|address| (address.is_ipv6(), *address))
+                    else {
+                        continue;
+                    };
+                    let name = mdns_sd::instance_name_unescaped(&service.fullname);
+                    found.insert(name.clone(), Snapserver { name, address, port: service.port });
+                    deadline.get_or_insert_with(|| Instant::now() + SNAPSERVER_COLLECT);
+                }
+                Ok(_) => {}
+                Err(err) => break Err(anyhow::anyhow!("mDNS browser stopped: {err}")),
+            },
+        }
+    };
+    if let Err(err) = daemon.shutdown() {
+        tracing::debug!("Failed to stop mDNS: {err}");
+    }
+    let chosen = chosen?;
+    if found.len() > 1 {
+        let names: Vec<&str> = found.keys().map(String::as_str).collect();
+        tracing::warn!(
+            ?names,
+            "Several Snapcast servers found; set SNAPPLAY_SNAPSERVER_HOST to choose one"
+        );
+    }
+    chosen.ok_or_else(|| anyhow::anyhow!("no Snapcast server found"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

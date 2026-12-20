@@ -88,18 +88,32 @@ Each worker runs one `snapcast-client` instance with:
   restarts (R-3),
 - `client_name` = the AirPlay name.
 
-Before the worker connects, the DeviceManager looks the client ID up in `Server.GetStatus`. If
-the snapserver does not know the client, the worker treats it as new: as soon as the client
-appears on the server, the DeviceManager sets it to muted with `Client.SetVolume`, and the worker
-starts no session until it has seen the client muted (R-4). This closes the window in which a new
-client would briefly play.
+Snapserver shows `client_name` only as the client software's name; its user interfaces show the
+configured client name, or the bridge's host name if there is none. So the worker also sets the
+configured name with `Client.SetName` once the client has connected, if it is empty, or if it is
+still the receiver's old AirPlay name after a rename. A name the user gave in Snapcast is kept
+(R-2).
+
+Before the worker connects, the DeviceManager looks the client up in `Server.GetStatus`. If that
+fails, it retries with backoff (1 s up to 60 s) and starts no worker until it has an answer:
+guessing would either mute a client the user has set up or let a new one play. If the snapserver
+does not know the client, the worker treats it as new: on the first server settings it receives,
+it mutes the client with `Client.SetVolume`, and only then sets the name. The client counts as
+muted, and no session starts, until the server reports it muted (R-4). Settings the server sent
+before it applied the mute therefore never read as someone unmuting the client. If muting fails,
+it is tried again with the next settings or after a reconnect. **Measured** against snapserver
+0.35: muting through the client's own `ClientInfo` is applied but not reported back, and a
+`Client.SetName` makes the server send the settings again, so a mute sent that way raced the
+name change and a stale report read as an unmute.
 
 ### Snapserver discovery (R-8, R-9)
 
-If `SNAPPLAY_SNAPSERVER_HOST` is not set, the bridge browses `_snapcast._tcp` (audio) and
-`_snapcast-jsonrpc._tcp` (control) and uses the first server found. If several servers are found,
-it logs them and uses the first, sorted by name, so that the choice is stable. Without a server
-it keeps looking and logs a hint to set the host.
+If `SNAPPLAY_SNAPSERVER_HOST` is not set, the bridge browses `_snapcast._tcp` for the audio port
+and uses `SNAPPLAY_SNAPSERVER_CONTROL_PORT` on the same address for control; snapserver does not
+announce `_snapcast-jsonrpc._tcp` by default. It collects announcements for 3 s after the first
+one. If several servers are found, it logs them and uses the first, sorted by name, so that the
+choice is stable. Without a server it keeps looking and logs a hint to set the host every 30 s.
+The server is chosen once at startup.
 
 ## Worker state machine
 
