@@ -3,8 +3,9 @@
 This document describes how snapplay meets the [requirements](REQUIREMENTS.md). References such
 as (R-11) point to them.
 
-Parts marked **To verify** depend on how receivers behave and are confirmed or corrected by the
-first test against a real receiver (see [Verification on hardware](#verification-on-hardware)).
+Parts marked **To verify** depend on how receivers behave and still have to be checked on a real
+receiver. Parts marked **Measured** were checked on the Denon AVR-X2800H in the spike of
+2026-12-20 (see [Verification on hardware](#verification-on-hardware)).
 
 ## Overview
 
@@ -64,8 +65,8 @@ The DeviceManager browses `_airplay._tcp` with `mdns-sd`. From each announcement
 
 A receiver is skipped, with one log line naming it and the reason, if its flags say that it
 requires a PIN, a password or HomeKit access control, or if it doesn't support audio. The exact
-flag bits are taken from the AirPlay library where it exposes them. **To verify:** the Denon's
-flags allow transient pairing.
+flag bits are taken from the AirPlay library where it exposes them. **Measured:** the Denon
+announces `flags=0x4` and `acl=0` and no `pw`, and accepts transient pairing (about 0.4 s).
 
 `SNAPPLAY_INCLUDE` and `SNAPPLAY_EXCLUDE` take comma-separated AirPlay names. If `INCLUDE` is
 set, only those receivers are used. `EXCLUDE` is applied afterwards.
@@ -120,7 +121,9 @@ it keeps looking and logs a hint to set the host.
 - **Playing:** audio, metadata and volume are sent.
 - **Preempted:** the receiver ended the session because another sender took over. The worker does
   not reconnect until the user starts playback from Snapcast again: an unmute, or the stream going
-  from idle to playing (R-20). **To verify:** how the Denon signals a takeover.
+  from idle to playing (R-20). **Measured:** the Denon accepts a second sender at once; the
+  first sender's next UDP packet fails with `ECONNREFUSED`. That error moves the worker to
+  Preempted.
 
 Transitions to Idle send TEARDOWN and close the connection.
 
@@ -157,22 +160,29 @@ this would not be possible.
 
 AirPlay realtime audio is sent ahead of time. Sync packets on the control channel tell the
 receiver which RTP timestamp is to be played at which clock time. The send-ahead `L` must be at
-least what the receiver needs to buffer. AirPlay senders typically use about 2 s. **To verify:**
-the minimum the Denon accepts, and whether it reports a latency.
+least what the receiver needs to buffer. The receiver adds a fixed 0.25 s on top of the latency
+the sync packets declare.
+
+**Measured:** the Denon reports no latency in its SETUP reply. Audio plays at the declared
+latency + 0.28 s (the 0.25 s plus about 30 ms of output delay), constant to ±2 ms within a session
+and to about ±30 ms across sessions (the limit of the measurement). With a declared latency of 0,
+playback was unreliable. snapplay therefore declares `L` = 1 s; the receiver-specific rest is
+corrected with the client's latency setting (R-14).
 
 For each chunk:
 
 ```text
 play_time = ts + B − client_latency          (same as a regular snapclient, R-14)
-send_time = play_time − L
+send_time = play_time − L − 0.25 s
 ```
 
 Samples are converted to RTP time at 44.1 kHz from the first sample of the session. Sync packets
 map RTP time to `play_time` and are sent once per second, as AirPlay senders do.
 
 If `send_time` lies in the past when a chunk arrives, because `B` is too small for `L`, the bridge
-logs once per session that the buffer must be at least `L + 200 ms` (R-12). It then plays as soon
-as possible, shifted by a constant offset, so that the sound stays continuous.
+logs once per session that the buffer must be at least `L + 0.25 s + 200 ms`, so 1.5 s with the
+default `L` (R-12). It then plays as soon as possible, shifted by a constant offset, so that the
+sound stays continuous.
 
 With `SNAPPLAY_SYNC=false` (R-13), `play_time = arrival time + L`, independent of the Snapcast
 timestamps. The receiver still follows the bridge's clock, so there is no drift between the
@@ -192,7 +202,8 @@ changed in any Snapcast UI.
 4. Packets are sent at their `send_time`. Gaps in the Snapcast timestamps (dropped chunks) are
    filled with silence of the same length, so that RTP time and server time stay aligned.
 
-**To verify:** which formats the Denon accepts for realtime audio.
+**Measured:** the Denon accepts realtime ALAC at 44.1 kHz, 16 bit, stereo (stream type 96). LPCM
+was not tried.
 
 ## Metadata (R-21, R-22)
 
@@ -202,7 +213,15 @@ The shared control connection follows the stream properties of every group's str
 While a session is playing, changes are sent as now-playing metadata in the running session,
 without restarting audio. Without a title, the receiver shows the stream name. Album art is
 fetched from `artUrl` (http/https only, at most 1 MiB, 5 s timeout) and sent if the receiver
-accepts artwork. **To verify:** what the Denon displays.
+accepts artwork.
+
+Metadata is sent as `SET_PARAMETER` with `Content-Type: application/x-dmap-tagged` and an
+`RTP-Info: rtptime=<RTP time of the next packet>` header, after the first audio packet.
+**Measured:** the Denon answers 400 without the header and 200 with it; title, artist and album
+(including non-ASCII text) then appear in the HEOS now-playing data, and a change applies within
+about 2 s without interrupting audio. `cidermill-airplay`'s `push_now_playing` sends no
+`RTP-Info`, so snapplay builds this request itself until the library supports it (proposed
+upstream). **To verify:** the front display and album art.
 
 ## Volume (R-23)
 
@@ -212,6 +231,9 @@ The Snapcast volume of the client (0–100 %) is first scaled to 0–`SNAPPLAY_S
 (default 100, range 1–100), as in snapcast-heos. The result is mapped to the AirPlay volume
 (−30 to 0 dB), linear in dB. 0 % is sent as AirPlay mute (−144). Mute itself ends the session
 instead (R-17).
+
+**Measured:** the Denon maps the AirPlay volume linearly onto its own scale, about 4 HEOS steps per
+dB (−25 dB gave HEOS volume 20, −22 dB gave 32).
 
 A new client starts at Snapcast's default of 100 %, so the first unmute sets the receiver to
 `SNAPPLAY_SYNC_VOLUME_MAX`. The README recommends a safe value. The volume is sent right after
@@ -290,19 +312,31 @@ Actions are pinned by commit SHA and checked by zizmor. Renovate updates them.
 
 ## Verification on hardware
 
-These are checked on the Denon AVR-X2800H, each time only with the owner's approval for that
-session:
+These are checked on the Denon AVR-X2800H (firmware p20.3.139.175), each time only with the
+owner's approval for that session. Results of the spike of 2026-12-20, made with a test program on
+`cidermill-airplay` 0.8.1 and a microphone:
 
-1. Transient pairing works, and the flags give enough information to skip receivers that need
-   more.
-2. Accepted realtime formats (ALAC, LPCM) and the minimum send-ahead `L`.
-3. Metadata and album art on the front display and in the HEOS app.
-4. What the receiver does after TEARDOWN: standby, previous input or staying on AirPlay.
-5. How a takeover by another sender shows up.
-6. Synchronization against a regular snapclient, measured with a microphone, at start and after
-   an hour.
+1. Transient pairing: works. The flags show that no PIN or password is needed.
+2. Formats and send-ahead: realtime ALAC works; a declared latency of at least 1 s is needed.
+3. Metadata: works with the `RTP-Info` header (see [Metadata](#metadata-r-21-r-22)). Front
+   display and album art not checked yet.
+4. Start and TEARDOWN: from standby the receiver switches itself on and to input NET, but the
+   first audio is heard only after about 13 s, so the start of a stream is lost. After TEARDOWN
+   it stays on, on input NET; it neither returns to the previous input nor goes to standby.
+5. Takeover: see the Preempted state.
+6. Synchronization: the delay is deterministic (see [Scheduling](#scheduling)). Still to do: a
+   comparison against a regular snapclient, and a run of an hour for drift.
+
+Consequences: the snapserver buffer must be at least about 1.5 s for synchronous playback, and
+`SNAPPLAY_IDLE_TIMEOUT` should not be so short that pauses repeatedly wake the receiver from
+standby.
 
 ## Open points
 
-- Whether `cidermill-airplay` exposes everything needed for timing in NTP mode with an external
-  clock source (the Snapcast server time). If not, this is added upstream.
+- `RTP-Info` support for metadata in `cidermill-airplay`, proposed upstream. snapplay switches to
+  it once released.
+- Whether snapplay should put a Denon back to standby after a session, which would need
+  Denon-specific commands outside AirPlay.
+
+Resolved: `cidermill-airplay`'s `TimingServer::start_on` takes a clock function, so the timing
+server can answer with the Snapcast server time.
