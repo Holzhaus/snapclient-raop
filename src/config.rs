@@ -140,9 +140,12 @@ impl Config {
     }
 
     /// Whether the receiver with the AirPlay name `name` is to be used.
+    ///
+    /// Empty names, as an empty environment variable gives, are ignored.
     #[must_use]
     pub fn is_receiver_used(&self, name: &str) -> bool {
-        (self.include.is_empty() || self.include.iter().any(|n| n == name))
+        let mut include = self.include.iter().filter(|n| !n.is_empty()).peekable();
+        (include.peek().is_none() || include.any(|n| n == name))
             && !self.exclude.iter().any(|n| n == name)
     }
 
@@ -156,11 +159,7 @@ impl Config {
 
 /// A receiver name from a comma-separated list, without surrounding whitespace.
 fn parse_name(value: &str) -> Result<String, String> {
-    let name = value.trim();
-    if name.is_empty() {
-        return Err("empty receiver name".to_owned());
-    }
-    Ok(name.to_owned())
+    Ok(value.trim().to_owned())
 }
 
 /// A valid `tracing` filter directive.
@@ -267,7 +266,12 @@ mod tests {
         assert!(config.is_receiver_used("Bedroom"));
         assert!(!config.is_receiver_used("Office"));
 
-        assert!(parse(&["--include", "Kitchen,,Office"]).is_err());
+        // An empty variable, as docker compose sets it for `SNAPPLAY_INCLUDE=`, includes all.
+        let config = parse(&["--include", "", "--exclude", ""]).unwrap();
+        assert!(config.is_receiver_used("Bedroom"));
+        let config = parse(&["--include", "Kitchen,,Office"]).unwrap();
+        assert!(config.is_receiver_used("Office"));
+        assert!(!config.is_receiver_used(""));
     }
 
     #[test]
