@@ -71,9 +71,11 @@ announces `flags=0x4` and `acl=0` and no `pw`, and accepts transient pairing (ab
 `SNAPPLAY_INCLUDE` and `SNAPPLAY_EXCLUDE` take comma-separated AirPlay names. If `INCLUDE` is
 set, only those receivers are used. `EXCLUDE` is applied afterwards.
 
-A receiver whose announcement is withdrawn, or that has not been seen for 5 minutes, is removed:
-its worker stops, its session ends and its Snapcast client disconnects. Snapserver keeps the
-client's settings, so a receiver that returns gets them back.
+A receiver whose announcement is withdrawn or expires is removed if no announcement for it returns
+within 5 minutes: its worker stops, its session ends and its Snapcast client disconnects. A
+receiver renamed to a name that `INCLUDE`/`EXCLUDE` leave out is removed at once. Snapserver keeps
+the client's settings, so a receiver that returns gets them back. Each skipped receiver is logged
+once per announcement.
 
 Receivers are identified by `deviceid`, not by name or address. A renamed receiver keeps its
 client. An address change updates the worker without a restart.

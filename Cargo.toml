@@ -9,7 +9,9 @@ publish = false
 
 [dependencies]
 anyhow = "1.0.105"
+cidermill-airplay = "=0.8.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
+mdns-sd = "0.23.1"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
