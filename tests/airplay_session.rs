@@ -22,8 +22,10 @@ use common::fake_receiver::{Event, FakeReceiver};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use cidermill_airplay::dmap::{ArtworkFormat, NowPlaying};
 use snapcast_client::connection::now_usec;
 use snapplay::airplay::{self, Control, End, ServerClock, Status, Target};
+use snapplay::artwork::Artwork;
 use snapplay::audio::{FRAMES_PER_PACKET, SAMPLE_RATE};
 use snapplay::schedule::LEAD_USEC;
 
@@ -99,6 +101,46 @@ async fn audio_and_volume_reach_the_receiver() {
 
     assert_eq!(session.stop(WAIT).await, Some(End::Stopped));
     assert!(receiver.events().contains(&Event::Teardown));
+}
+
+fn now_playing(title: &str) -> NowPlaying {
+    let mut now_playing = NowPlaying::default();
+    now_playing.title = Some(title.to_owned());
+    now_playing.artist = Some("Björk, Mötley Crüe".to_owned());
+    now_playing.album = Some("Ça va".to_owned());
+    now_playing
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn now_playing_information_reaches_the_receiver() {
+    let receiver = FakeReceiver::start();
+    let mut session = start(&receiver);
+    // Sent before the session plays: held until its first audio packet.
+    assert!(session.send(Control::Metadata(now_playing("Größe über Öl"))));
+    let png = b"\x89PNG\r\n\x1a\nimage".to_vec();
+    assert!(session.send(Control::Artwork(Artwork {
+        format: ArtworkFormat::Png,
+        data: png.clone(),
+    })));
+    wait_playing(&mut session).await;
+    let first = now_playing("Größe über Öl");
+    assert!(receiver.wait_for(WAIT, |events| {
+        events.contains(&Event::Metadata(first.clone()))
+    }));
+    assert!(receiver.wait_for(WAIT, |events| {
+        events.contains(&Event::Artwork("image/png".to_owned(), png.clone()))
+    }));
+
+    // A new track while playing.
+    let next = now_playing("Third Track");
+    assert!(session.send(Control::Metadata(next.clone())));
+    assert!(receiver.wait_for(WAIT, |events| {
+        events.contains(&Event::Metadata(next.clone()))
+    }));
+
+    // The audio keeps flowing.
+    assert!(receiver.wait_for(WAIT, |events| has_audio(events, 0, 0)));
+    assert_eq!(session.stop(WAIT).await, Some(End::Stopped));
 }
 
 #[tokio::test(flavor = "multi_thread")]
