@@ -105,6 +105,7 @@ async fn audio_plays_on_the_receiver_while_unmuted() {
         sync_volume: true,
         sync_volume_max: 50,
         sync: true,
+        idle_timeout: Some(Duration::from_secs(30)),
     };
     let (_updates, updates_rx) = watch::channel(receiver.clone());
     let shutdown = CancellationToken::new();

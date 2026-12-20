@@ -89,6 +89,7 @@ async fn main() -> anyhow::Result<()> {
             sync_volume: config.sync_volume,
             sync_volume_max: config.sync_volume_max,
             sync: config.sync,
+            idle_timeout: config.idle_timeout(),
             metadata: metadata_rx,
         },
     );

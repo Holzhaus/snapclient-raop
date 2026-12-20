@@ -36,7 +36,7 @@ pub enum Phase {
     /// The last session failed; the next try is due at the given time.
     Retrying(Instant),
     /// Another sender took the receiver over. No new session until playback is started again
-    /// from Snapcast (R-20).
+    /// from Snapcast: an unmute, or audio after the stream was idle (R-20).
     Preempted,
 }
 
@@ -55,6 +55,8 @@ pub struct Playback {
     phase: Phase,
     muted: bool,
     audio: bool,
+    /// Whether the stream was idle for the idle timeout and has not played since.
+    quiet: bool,
     retry_delay: Duration,
 }
 
@@ -72,6 +74,7 @@ impl Playback {
             phase: Phase::Idle,
             muted: true,
             audio: false,
+            quiet: false,
             retry_delay: MIN_RETRY_DELAY,
         }
     }
@@ -107,7 +110,23 @@ impl Playback {
     /// Audio is flowing (R-19).
     pub fn audio(&mut self) -> Option<Command> {
         self.audio = true;
+        if std::mem::take(&mut self.quiet) && self.phase == Phase::Preempted {
+            // Audio after the stream was idle starts playback from Snapcast again.
+            self.phase = Phase::Idle;
+        }
         self.start_if_ready()
+    }
+
+    /// The stream has been idle or silent for the idle timeout: the session ends, and the next
+    /// one starts when audio returns (R-18). A receiver that another sender took over stays
+    /// with it until then.
+    pub fn idle(&mut self) -> Option<Command> {
+        self.audio = false;
+        self.quiet = true;
+        if self.phase == Phase::Preempted {
+            return None;
+        }
+        self.end_session()
     }
 
     /// The audio stopped, for example because the connection to the server was lost.
@@ -279,6 +298,46 @@ mod tests {
         assert_eq!(playback.set_muted(false), None, "no change of mute");
         assert_eq!(playback.set_muted(true), None);
         assert_eq!(playback.set_muted(false), Some(Command::Start));
+    }
+
+    #[test]
+    fn an_idle_stream_ends_the_session_until_audio_returns() {
+        let mut playback = Playback::new();
+        playback.audio();
+        playback.set_muted(false);
+        playback.playing();
+        assert_eq!(playback.idle(), Some(Command::Stop));
+        assert_eq!(playback.phase(), Phase::Idle);
+        assert_eq!(playback.idle(), None);
+        assert_eq!(playback.set_muted(true), None);
+        assert_eq!(playback.set_muted(false), None, "no audio to play");
+        assert_eq!(playback.audio(), Some(Command::Start));
+    }
+
+    #[test]
+    fn an_idle_stream_cancels_a_retry() {
+        let mut playback = Playback::new();
+        playback.audio();
+        playback.set_muted(false);
+        playback.ended(&failed(), Instant::now());
+        assert_eq!(playback.idle(), None);
+        assert_eq!(playback.phase(), Phase::Idle);
+        assert_eq!(playback.tick(Instant::now() + MAX_RETRY_DELAY), None);
+    }
+
+    #[test]
+    fn audio_after_an_idle_stream_takes_the_receiver_back() {
+        let mut playback = Playback::new();
+        playback.audio();
+        playback.set_muted(false);
+        playback.playing();
+        playback.ended(&End::Preempted, Instant::now());
+        assert_eq!(playback.idle(), None);
+        assert_eq!(playback.phase(), Phase::Preempted);
+        assert_eq!(playback.audio(), Some(Command::Start));
+        playback.playing();
+        playback.ended(&End::Preempted, Instant::now());
+        assert_eq!(playback.audio(), None, "not idle since the takeover");
     }
 
     #[test]
