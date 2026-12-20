@@ -44,10 +44,20 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    let Some(host) = config.snapserver_host.clone() else {
-        anyhow::bail!("Set SNAPPLAY_SNAPSERVER_HOST to the host of the Snapcast server");
+    let (host, port) = match &config.snapserver_host {
+        Some(host) => (host.clone(), config.snapserver_port),
+        None => {
+            let server = tokio::select! {
+                () = shutdown.cancelled() => return Ok(()),
+                server = discovery::find_snapserver() => server?,
+            };
+            tracing::info!(
+                name = server.name, address = %server.address, port = server.port,
+                "Found Snapcast server"
+            );
+            (server.address.to_string(), server.port)
+        }
     };
-    let port = config.snapserver_port;
 
     let (events_tx, events_rx) = mpsc::channel(EVENT_BUFFER);
     let discovery = discovery::run(

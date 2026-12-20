@@ -106,10 +106,12 @@ it back, and a reconnecting client is not muted again.
 
 ### Snapserver discovery (R-8, R-9)
 
-If `SNAPPLAY_SNAPSERVER_HOST` is not set, the bridge browses `_snapcast._tcp` (audio) and
-`_snapcast-jsonrpc._tcp` (control) and uses the first server found. If several servers are found,
-it logs them and uses the first, sorted by name, so that the choice is stable. Without a server
-it keeps looking and logs a hint to set the host.
+If `SNAPPLAY_SNAPSERVER_HOST` is not set, the bridge browses `_snapcast._tcp` for the audio port
+and uses `SNAPPLAY_SNAPSERVER_CONTROL_PORT` on the same address for control; snapserver does not
+announce `_snapcast-jsonrpc._tcp` by default. It collects announcements for 3 s after the first
+one. If several servers are found, it logs them and uses the first, sorted by name, so that the
+choice is stable. Without a server it keeps looking and logs a hint to set the host every 30 s.
+The server is chosen once at startup.
 
 ## Worker state machine
 
