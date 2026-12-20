@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use cidermill_airplay::dmap::NowPlaying;
 use cidermill_airplay::receiver::{
     MemoryControllerStore, PortAllocator, PortKind, RealtimeReceiver, ReceiverConfig,
     ReceiverConnection, ReceiverEvent, ReceiverIdentity,
@@ -45,6 +46,10 @@ pub enum Event {
     Heard(f64),
     /// `TEARDOWN`.
     Teardown,
+    /// Now-playing information.
+    Metadata(NowPlaying),
+    /// Album art: its content type and bytes.
+    Artwork(String, Vec<u8>),
 }
 
 /// A running fake receiver.
@@ -145,6 +150,10 @@ fn connection(mut stream: TcpStream, config: Arc<ReceiverConfig>, shared: &Share
             match event {
                 ReceiverEvent::Volume(db) => shared.record(Event::Volume(db)),
                 ReceiverEvent::Teardown { .. } => shared.record(Event::Teardown),
+                ReceiverEvent::Metadata(now_playing) => shared.record(Event::Metadata(now_playing)),
+                ReceiverEvent::Artwork { content_type, data } => {
+                    shared.record(Event::Artwork(content_type, data));
+                }
                 ReceiverEvent::AudioStream(setup) => {
                     let data = ports
                         .udp

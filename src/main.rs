@@ -18,7 +18,8 @@ use clap::Parser;
 use snapplay::config::Config;
 use snapplay::discovery;
 use snapplay::manager::{ControlLookup, Manager, SnapcastWorkers};
-use tokio::sync::mpsc;
+use snapplay::metadata::{self, ByClient};
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 /// Number of discovery events buffered.
@@ -59,6 +60,14 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    let (metadata_tx, metadata_rx) = watch::channel(ByClient::new());
+    let metadata = metadata::run(
+        host.clone(),
+        config.snapserver_control_port,
+        metadata_tx,
+        shutdown.clone().cancelled_owned(),
+    );
+
     let (events_tx, events_rx) = mpsc::channel(EVENT_BUFFER);
     let discovery = discovery::run(
         {
@@ -80,11 +89,13 @@ async fn main() -> anyhow::Result<()> {
             sync_volume: config.sync_volume,
             sync_volume_max: config.sync_volume_max,
             sync: config.sync,
+            metadata: metadata_rx,
         },
     );
-    let (result, ()) = tokio::join!(
+    let (result, (), ()) = tokio::join!(
         discovery,
-        manager.run(events_rx, shutdown.clone().cancelled_owned())
+        manager.run(events_rx, shutdown.clone().cancelled_owned()),
+        metadata
     );
     result
 }

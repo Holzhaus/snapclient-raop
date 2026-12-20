@@ -26,10 +26,14 @@ use cidermill_airplay::audio::{
     Action, AudioSendConfig, AudioSendState, RealtimeAction, RealtimeSender, StreamFormat,
     StreamType, TimingMode,
 };
+use cidermill_airplay::dmap::{METADATA_CONTENT_TYPE, NowPlaying};
 use cidermill_airplay::pairing::TransientStyle;
-use cidermill_airplay::{Auth, ControlChannel, NtpTimestamp, OsRng};
+use cidermill_airplay::{
+    Auth, ControlChannel, NtpTimestamp, OsRng, Protocol, Request, RtpTimestamp,
+};
 use tokio::sync::mpsc;
 
+use crate::artwork::Artwork;
 use crate::audio::{Packet, SAMPLE_RATE};
 use crate::schedule::LEAD_USEC;
 use crate::timeline::Timeline;
@@ -72,6 +76,10 @@ pub enum Control {
     },
     /// A new volume in dB.
     Volume(f64),
+    /// What is playing, to show on the receiver.
+    Metadata(NowPlaying),
+    /// Album art to show on the receiver.
+    Artwork(Artwork),
     /// End the session.
     Stop,
 }
@@ -212,6 +220,12 @@ fn run(
     let clock = Instant::now();
     let mut sender: Option<RealtimeSender> = None;
     let mut timeline = Timeline::new();
+    // Metadata and artwork wait for the first audio packet: the receiver needs the RTP time
+    // they apply from.
+    let mut metadata: Option<NowPlaying> = None;
+    let mut artwork: Option<Artwork> = None;
+    let mut audio_sent = false;
+    let mut refused_logged = false;
     let mut stopping = false;
     let mut stats_at = Duration::ZERO;
     let mut logged = timeline.stats();
@@ -224,6 +238,8 @@ fn run(
                         timeline.push(play_time, samples);
                     }
                 }
+                Ok(Control::Metadata(now_playing)) => metadata = Some(now_playing),
+                Ok(Control::Artwork(image)) => artwork = Some(image),
                 Ok(Control::Volume(db)) => {
                     volume = Some(db);
                     if sender.is_some() {
@@ -276,6 +292,40 @@ fn run(
                 while let Ok((read, from)) = control_socket.recv_from(&mut buffer) {
                     sender.receive_control(&buffer[..read], from);
                 }
+                if audio_sent && (metadata.is_some() || artwork.is_some()) {
+                    let uri = &state.config().session_uri;
+                    let rtp_time = sender.next_timestamp();
+                    let requests = metadata
+                        .take()
+                        .map(|now_playing| {
+                            set_parameter(
+                                uri,
+                                METADATA_CONTENT_TYPE,
+                                now_playing.encode(),
+                                rtp_time,
+                            )
+                        })
+                        .into_iter()
+                        .chain(artwork.take().map(|image| {
+                            set_parameter(uri, image.format.content_type(), image.data, rtp_time)
+                        }));
+                    for request in requests {
+                        let content_type = request.headers.get("Content-Type").map(str::to_owned);
+                        let response = channel.session_request(request)?;
+                        if !(200..300).contains(&response.status) {
+                            if !std::mem::replace(&mut refused_logged, true) {
+                                tracing::warn!(
+                                    status = response.status,
+                                    ?content_type,
+                                    "The receiver refused now-playing information"
+                                );
+                            }
+                        } else {
+                            tracing::debug!(?content_type, "Sent now-playing information");
+                        }
+                    }
+                    continue;
+                }
                 // A sync packet names the next packet's RTP time as playing at the NTP time
                 // given here, so that is the time the packet is due, not the time now.
                 let due = sender.next_packet_due();
@@ -315,6 +365,7 @@ fn run(
                             }
                             Err(err) => return Err(err.into()),
                         }
+                        audio_sent = true;
                     }
                     RealtimeAction::Wait(until) => {
                         std::thread::sleep(until.saturating_sub(now).min(IDLE_SLEEP));
@@ -322,5 +373,41 @@ fn run(
                 }
             }
         }
+    }
+}
+
+/// A `SET_PARAMETER` with now-playing information or artwork, taking effect at `rtp_time`.
+///
+/// The `RTP-Info` header is required: the Denon answers 400 without it. The AirPlay library
+/// does not send it yet, so the request is built here.
+fn set_parameter(uri: &str, content_type: &str, body: Vec<u8>, rtp_time: RtpTimestamp) -> Request {
+    let mut request = Request::new("SET_PARAMETER", uri.to_owned(), Protocol::Rtsp, body);
+    request.headers.set("Content-Type", content_type);
+    request
+        .headers
+        .set("RTP-Info", format!("rtptime={}", rtp_time.get()));
+    request
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn now_playing_requests_name_their_rtp_time() {
+        let request = set_parameter(
+            "rtsp://192.0.2.1/1234",
+            METADATA_CONTENT_TYPE,
+            vec![1, 2, 3],
+            RtpTimestamp::new(4_000_000_000),
+        );
+        assert_eq!(request.method, "SET_PARAMETER");
+        assert_eq!(request.uri, "rtsp://192.0.2.1/1234");
+        assert_eq!(
+            request.headers.get("Content-Type"),
+            Some("application/x-dmap-tagged")
+        );
+        assert_eq!(request.headers.get("RTP-Info"), Some("rtptime=4000000000"));
+        assert_eq!(request.body, [1, 2, 3]);
     }
 }

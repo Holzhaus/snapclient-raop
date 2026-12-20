@@ -28,6 +28,7 @@ use std::time::Duration;
 use common::fake_receiver::{Event, FakeReceiver};
 use serde_json::json;
 use snapplay::discovery::Receiver;
+use snapplay::metadata::{self, ByClient};
 use snapplay::snapcast::{self, ClientSettings, ClientSetup};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -107,6 +108,13 @@ async fn audio_plays_on_the_receiver_while_unmuted() {
     };
     let (_updates, updates_rx) = watch::channel(receiver.clone());
     let shutdown = CancellationToken::new();
+    let (metadata_tx, metadata_rx) = watch::channel(ByClient::new());
+    tokio::spawn(metadata::run(
+        host.clone(),
+        control_port,
+        metadata_tx,
+        shutdown.clone().cancelled_owned(),
+    ));
     let worker = tokio::spawn({
         let shutdown = shutdown.clone().cancelled_owned();
         async move {
@@ -114,7 +122,7 @@ async fn audio_plays_on_the_receiver_while_unmuted() {
                 new: true,
                 set_name: true,
             };
-            snapcast::run(&settings, setup, updates_rx, shutdown).await
+            snapcast::run(&settings, setup, updates_rx, metadata_rx, shutdown).await
         }
     });
 
@@ -133,6 +141,15 @@ async fn audio_plays_on_the_receiver_while_unmuted() {
     assert!(fake.wait_for(WAIT, |events| tone_cycles(events).is_some()));
     let cycles = tone_cycles(&fake.events()).unwrap();
     assert!((490..=510).contains(&cycles), "{cycles} cycles in 0.5 s");
+
+    // The stream's control script reports a track.
+    assert!(
+        fake.wait_for(WAIT, |events| events.iter().any(|e| matches!(
+            e,
+            Event::Metadata(now_playing) if now_playing.title.is_some()
+        ))),
+        "now-playing information reaches the receiver"
+    );
 
     set_volume(&host, control_port, &receiver.id, 80, true).await;
     assert!(fake.wait_for(WAIT, |events| events.contains(&Event::Teardown)));

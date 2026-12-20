@@ -15,11 +15,13 @@
 //! Play a Snapcast stream on AirPlay 2 receivers.
 
 pub mod airplay;
+pub mod artwork;
 pub mod audio;
 pub mod config;
 pub mod control;
 pub mod discovery;
 pub mod manager;
+pub mod metadata;
 pub mod playback;
 pub mod schedule;
 pub mod snapcast;

@@ -26,6 +26,7 @@ use tracing::Instrument;
 
 use crate::control;
 use crate::discovery::{Event, Receiver};
+use crate::metadata::ByClient;
 use crate::snapcast::{self, ClientSettings, ClientSetup};
 
 /// Delays between attempts to ask the Snapcast server which clients it knows.
@@ -255,6 +256,8 @@ pub struct SnapcastWorkers {
     pub sync_volume_max: u16,
     /// Whether receivers play in sync with the other Snapcast clients.
     pub sync: bool,
+    /// What every client's stream is playing.
+    pub metadata: watch::Receiver<ByClient>,
 }
 
 impl WorkerFactory for SnapcastWorkers {
@@ -270,9 +273,12 @@ impl WorkerFactory for SnapcastWorkers {
             sync: self.sync,
         };
         let span = tracing::info_span!("receiver", name = receiver.name);
+        let metadata = self.metadata.clone();
         WorkerHandle::spawn(receiver, move |receiver, shutdown| {
             async move {
-                if let Err(err) = snapcast::run(&settings, setup, receiver, shutdown).await {
+                if let Err(err) =
+                    snapcast::run(&settings, setup, receiver, metadata, shutdown).await
+                {
                     tracing::error!("Snapcast client failed: {err:#}");
                 }
             }

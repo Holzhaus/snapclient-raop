@@ -23,9 +23,11 @@ use tokio::time::Instant;
 use snapcast_client::{ClientCommand, ClientConfig, ClientEvent, SnapClient};
 
 use crate::airplay::{self, Control, End, ServerClock, SessionHandle, Status, Target};
+use crate::artwork::{self, Artwork};
 use crate::audio::{Converter, TimedPacket};
 use crate::control;
 use crate::discovery::Receiver;
+use crate::metadata::{ByClient, Metadata, client_key};
 use crate::playback::{Command, Playback};
 use crate::schedule::Schedule;
 use crate::volume::airplay_db;
@@ -181,6 +183,7 @@ pub async fn run(
     settings: &ClientSettings,
     setup: ClientSetup,
     receiver: watch::Receiver<Receiver>,
+    mut metadata: watch::Receiver<ByClient>,
     shutdown: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
     let (mut client, mut events, mut frames) = SnapClient::new(settings.into());
@@ -208,7 +211,13 @@ pub async fn run(
         volume: None,
         schedule: Schedule::new(settings.sync),
         clock,
+        metadata: Metadata::default(),
+        artwork: None,
     };
+    let key = client_key(&settings.id);
+    let mut artwork_fetch: Option<tokio::task::JoinHandle<(String, anyhow::Result<Artwork>)>> =
+        None;
+    metadata.mark_changed();
     let mut converter: Option<Converter> = None;
     // Timestamps mean nothing until the clock difference to the server is known.
     let mut time_synced = false;
@@ -217,6 +226,35 @@ pub async fn run(
         tokio::select! {
             () = &mut shutdown => break,
             status = output.next_status() => output.status(status),
+            Ok(()) = metadata.changed() => {
+                let current = metadata.borrow_and_update().get(&key).cloned().unwrap_or_default();
+                if current.art_url != output.metadata.art_url {
+                    if let Some(fetch) = artwork_fetch.take() {
+                        fetch.abort();
+                    }
+                    output.artwork = None;
+                    artwork_fetch = current.art_url.clone().map(|url| {
+                        tokio::spawn(async move {
+                            let result = artwork::fetch(&url).await;
+                            (url, result)
+                        })
+                    });
+                }
+                output.set_metadata(current);
+            }
+            joined = async {
+                match &mut artwork_fetch {
+                    Some(fetch) => fetch.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                artwork_fetch = None;
+                match joined {
+                    Ok((_, Ok(image))) => output.set_artwork(image),
+                    Ok((url, Err(err))) => tracing::debug!(%url, "No album art: {err:#}"),
+                    Err(err) => tracing::warn!("Fetching album art failed: {err}"),
+                }
+            }
             () = sleep_until(retry_at) => {
                 let command = output.playback.tick(Instant::now());
                 output.apply(command).await;
@@ -345,6 +383,10 @@ struct Output {
     schedule: Schedule,
     /// The Snapcast server's clock.
     clock: ServerClock,
+    /// What the client's stream is playing.
+    metadata: Metadata,
+    /// Its album art, once fetched.
+    artwork: Option<Artwork>,
 }
 
 impl Output {
@@ -361,11 +403,16 @@ impl Output {
                 if let Some(target) = target {
                     tracing::info!(address = %target.address, "Starting AirPlay session");
                     self.schedule.restart();
-                    self.session = Some(airplay::start(
-                        target,
-                        self.volume,
-                        std::sync::Arc::clone(&self.clock),
-                    ));
+                    let session =
+                        airplay::start(target, self.volume, std::sync::Arc::clone(&self.clock));
+                    // Held by the session until its audio plays.
+                    if !self.metadata.is_empty() {
+                        session.send(Control::Metadata(self.metadata.now_playing()));
+                    }
+                    if let Some(image) = &self.artwork {
+                        session.send(Control::Artwork(image.clone()));
+                    }
+                    self.session = Some(session);
                 } else {
                     self.ended(&End::Failed("the receiver has no address".to_owned()));
                 }
@@ -384,6 +431,26 @@ impl Output {
             Some(End::Stopped) | None => {}
             Some(end) => tracing::debug!(?end, "AirPlay session ended while stopping"),
         }
+    }
+
+    fn set_metadata(&mut self, metadata: Metadata) {
+        if self.metadata == metadata {
+            return;
+        }
+        if !metadata.is_empty() {
+            tracing::debug!(title = ?metadata.title, artist = ?metadata.artist, "Now playing");
+            if let Some(session) = &self.session {
+                session.send(Control::Metadata(metadata.now_playing()));
+            }
+        }
+        self.metadata = metadata;
+    }
+
+    fn set_artwork(&mut self, image: Artwork) {
+        if let Some(session) = &self.session {
+            session.send(Control::Artwork(image.clone()));
+        }
+        self.artwork = Some(image);
     }
 
     fn set_volume(&mut self, volume: Option<f64>) {
