@@ -80,8 +80,9 @@ Out of scope for now:
 - **R-21** The receiver must show the title, artist and album of the current track, if Snapcast
   provides them. A track change must not interrupt playback.
 - **R-22** The receiver should show the album art, if Snapcast provides it.
-- **R-23** The Snapcast volume of a receiver's client must control the receiver's volume. The user
-  must be able to turn this off.
+- **R-23** By default, the Snapcast volume of a receiver's client must control the receiver's
+  volume. The user must be able to turn this off, and to set the receiver volume that a Snapcast
+  volume of 100 % corresponds to, so that the receiver can never be turned up further.
 
 ## Reliability
 

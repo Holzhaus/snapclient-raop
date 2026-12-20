@@ -206,9 +206,16 @@ accepts artwork. **To verify:** what the Denon displays.
 
 ## Volume (R-23)
 
-The Snapcast volume of the client (0–100 %) is mapped to the AirPlay volume (−30 to 0 dB),
-linear in dB. 0 % is sent as AirPlay mute (−144). Mute itself ends the session instead (R-17).
-Volume sync can be turned off with `SNAPPLAY_SYNC_VOLUME=false`.
+Volume sync is on by default and can be turned off with `SNAPPLAY_SYNC_VOLUME=false`.
+
+The Snapcast volume of the client (0–100 %) is first scaled to 0–`SNAPPLAY_SYNC_VOLUME_MAX` %
+(default 100, range 1–100), as in snapcast-heos. The result is mapped to the AirPlay volume
+(−30 to 0 dB), linear in dB. 0 % is sent as AirPlay mute (−144). Mute itself ends the session
+instead (R-17).
+
+A new client starts at Snapcast's default of 100 %, so the first unmute sets the receiver to
+`SNAPPLAY_SYNC_VOLUME_MAX`. The README recommends a safe value. The volume is sent right after
+SETUP, before the first audio packet, so that the receiver never plays at its previous volume.
 
 ## Configuration (R-31, R-33)
 
@@ -224,6 +231,7 @@ Every option is a command-line flag and an environment variable.
 | `SNAPPLAY_SYNC` | `true` | Play in sync with the other Snapcast clients |
 | `SNAPPLAY_IDLE_TIMEOUT` | `30` | Seconds of idle stream or silence before a session ends, 0 = never |
 | `SNAPPLAY_SYNC_VOLUME` | `true` | Apply the Snapcast volume to the receiver |
+| `SNAPPLAY_SYNC_VOLUME_MAX` | `100` | Receiver volume in percent that a Snapcast volume of 100 % is mapped to |
 | `SNAPPLAY_LOG` | `info` | Log filter in `tracing` syntax |
 
 Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`.
@@ -298,5 +306,3 @@ session:
 
 - Whether `cidermill-airplay` exposes everything needed for timing in NTP mode with an external
   clock source (the Snapcast server time). If not, this is added upstream.
-- Whether volume sync should be on by default: Snapcast's default of 100 % would set the receiver
-  to its maximum AirPlay volume when a client is unmuted for the first time.
