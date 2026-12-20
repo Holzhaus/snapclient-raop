@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -49,18 +49,33 @@ pub trait WorkerFactory {
 pub struct WorkerHandle {
     cancel: CancellationToken,
     task: JoinHandle<()>,
+    receiver: watch::Sender<Receiver>,
 }
 
 impl WorkerHandle {
-    /// Runs `worker` until the handle is stopped. `worker` gets the future that completes then.
-    pub fn spawn<F, Fut>(worker: F) -> Self
+    /// Runs `worker` for `receiver` until the handle is stopped. `worker` gets the receiver's
+    /// announcement, which [`Self::update`] changes, and the future that completes on stop.
+    pub fn spawn<F, Fut>(receiver: &Receiver, worker: F) -> Self
     where
-        F: FnOnce(tokio_util::sync::WaitForCancellationFutureOwned) -> Fut,
+        F: FnOnce(
+            watch::Receiver<Receiver>,
+            tokio_util::sync::WaitForCancellationFutureOwned,
+        ) -> Fut,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let cancel = CancellationToken::new();
-        let task = tokio::spawn(worker(cancel.clone().cancelled_owned()));
-        Self { cancel, task }
+        let (sender, updates) = watch::channel(receiver.clone());
+        let task = tokio::spawn(worker(updates, cancel.clone().cancelled_owned()));
+        Self {
+            cancel,
+            task,
+            receiver: sender,
+        }
+    }
+
+    /// The receiver's announcement changed, but not its name.
+    pub fn update(&self, receiver: Receiver) {
+        self.receiver.send_replace(receiver);
     }
 
     /// Stops the worker and waits for it.
@@ -140,9 +155,10 @@ impl<L: ClientLookup, F: WorkerFactory> Manager<L, F> {
             Event::Changed(receiver) => {
                 if let Some((pending, _)) = self.pending.get_mut(&receiver.id) {
                     *pending = receiver;
-                } else if let Some((current, _)) = self.running.get_mut(&receiver.id) {
+                } else if let Some((current, worker)) = self.running.get_mut(&receiver.id) {
                     if current.name == receiver.name {
-                        // The worker looks the address up when it connects to the receiver.
+                        // The next session goes to the new address; a running one stays.
+                        worker.update(receiver.clone());
                         *current = receiver;
                     } else {
                         // The client name is only sent when the client connects.
@@ -233,6 +249,10 @@ pub struct SnapcastWorkers {
     pub port: u16,
     /// Port of its control interface.
     pub control_port: u16,
+    /// Whether the Snapcast volume is applied to receivers.
+    pub sync_volume: bool,
+    /// Receiver volume in percent that a Snapcast volume of 100 % is mapped to.
+    pub sync_volume_max: u16,
 }
 
 impl WorkerFactory for SnapcastWorkers {
@@ -243,11 +263,13 @@ impl WorkerFactory for SnapcastWorkers {
             id: receiver.id.clone(),
             name: receiver.name.clone(),
             control_port: self.control_port,
+            sync_volume: self.sync_volume,
+            sync_volume_max: self.sync_volume_max,
         };
         let span = tracing::info_span!("receiver", name = receiver.name);
-        WorkerHandle::spawn(move |shutdown| {
+        WorkerHandle::spawn(receiver, move |receiver, shutdown| {
             async move {
-                if let Err(err) = snapcast::run(&settings, setup, shutdown).await {
+                if let Err(err) = snapcast::run(&settings, setup, receiver, shutdown).await {
                     tracing::error!("Snapcast client failed: {err:#}");
                 }
             }
@@ -310,7 +332,7 @@ mod tests {
             ));
             let log = self.0.clone();
             let name = receiver.name.clone();
-            WorkerHandle::spawn(move |shutdown| async move {
+            WorkerHandle::spawn(receiver, move |_, shutdown| async move {
                 shutdown.await;
                 log.lock().unwrap().push(format!("stop {name}"));
             })

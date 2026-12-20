@@ -221,6 +221,13 @@ changed in any Snapcast UI.
 **Measured:** the Denon accepts realtime ALAC at 44.1 kHz, 16 bit, stereo (stream type 96). LPCM
 was not tried.
 
+**Until the scheduling above is in place**, audio is played as it arrives, as with
+`SNAPPLAY_SYNC=false` but without its fixed play time. Snapcast delivers audio in chunks of some
+tens of milliseconds, while a packet goes out every 8 ms, so the session holds a cushion of
+200 ms: it sends silence until that much is queued, and again after the queue ran dry, which is
+logged. At most 2 s are queued; older audio is dropped. **Measured** on loopback: without the
+cushion, a 1 kHz tone lost about 3 % of its cycles to gaps; with it, none.
+
 ## Metadata (R-21, R-22)
 
 The shared control connection follows the stream properties of every group's stream

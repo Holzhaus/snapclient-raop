@@ -17,12 +17,23 @@
 use std::future::Future;
 use std::time::Duration;
 
+use tokio::sync::watch;
+use tokio::time::Instant;
+
 use snapcast_client::{ClientCommand, ClientConfig, ClientEvent, SnapClient};
 
+use crate::airplay::{self, Control, End, SessionHandle, Status, Target};
+use crate::audio::{Converter, Packet};
 use crate::control;
+use crate::discovery::Receiver;
+use crate::playback::{Command, Playback};
+use crate::volume::airplay_db;
 
 /// How long the client may take to stop before it is aborted.
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long an AirPlay session may take to stop: TEARDOWN, or a request still running.
+const SESSION_STOP_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// How a receiver's client connects to the Snapcast server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +48,10 @@ pub struct ClientSettings {
     pub name: String,
     /// Port of the control interface of the Snapcast server.
     pub control_port: u16,
+    /// Whether the Snapcast volume is applied to the receiver (R-23).
+    pub sync_volume: bool,
+    /// Receiver volume in percent that a Snapcast volume of 100 % is mapped to.
+    pub sync_volume_max: u16,
 }
 
 /// What has to be set up for a receiver's client on the Snapcast server.
@@ -162,6 +177,7 @@ impl ClientState {
 pub async fn run(
     settings: &ClientSettings,
     setup: ClientSetup,
+    receiver: watch::Receiver<Receiver>,
     shutdown: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
     let (mut client, mut events, mut frames) = SnapClient::new(settings.into());
@@ -174,14 +190,40 @@ pub async fn run(
         tracing::info!("New Snapcast client, it will be muted");
     }
     let mut set_name = setup.set_name;
+    let mut output = Output {
+        receiver,
+        session: None,
+        playback: Playback::new(),
+        volume: None,
+    };
+    let mut converter: Option<Converter> = None;
     loop {
+        let retry_at = output.playback.retry_at();
         tokio::select! {
             () = &mut shutdown => break,
+            status = output.next_status() => output.status(status),
+            () = sleep_until(retry_at) => {
+                let command = output.playback.tick(Instant::now());
+                output.apply(command).await;
+            }
             Some(frame) = frames.recv() => {
                 let format = Format { sample_rate: frame.sample_rate, channels: frame.channels };
                 if state.audio(format) {
                     tracing::info!(?format, "Receiving audio from Snapcast");
+                    converter = match Converter::new(format.sample_rate, format.channels) {
+                        Ok(converter) => Some(converter),
+                        Err(err) => {
+                            tracing::error!("Cannot play this audio: {err}");
+                            None
+                        }
+                    };
                 }
+                let Some(converter) = converter.as_mut() else {
+                    continue;
+                };
+                output.audio(converter.push(&frame.samples));
+                let command = output.playback.audio();
+                output.apply(command).await;
             }
             Some(event) = events.recv() => match event {
                 ClientEvent::Connected { host, port } => {
@@ -190,6 +232,8 @@ pub async fn run(
                 ClientEvent::Disconnected { reason } => {
                     tracing::warn!(%reason, "Disconnected from Snapcast server");
                     state.disconnected();
+                    converter = None;
+                    output.playback.no_audio();
                 }
                 // Every change comes as server settings, followed by a `VolumeChanged` with the
                 // same values, which is ignored.
@@ -232,6 +276,13 @@ pub async fn run(
                         (false, true, false) => tracing::info!(volume, "Client unmuted"),
                         _ => tracing::debug!(volume, muted, "Client volume"),
                     }
+                    output.set_volume(
+                        settings
+                            .sync_volume
+                            .then(|| airplay_db(volume, settings.sync_volume_max)),
+                    );
+                    let command = output.playback.set_muted(muted);
+                    output.apply(command).await;
                 }
                 event => tracing::debug!(?event, "Snapcast event"),
             },
@@ -239,6 +290,7 @@ pub async fn run(
         }
     }
 
+    output.stop().await;
     // The client only handles the stop command while it is connected, not while it waits to
     // reconnect.
     let _ = commands.send(ClientCommand::Stop).await;
@@ -248,6 +300,113 @@ pub async fn run(
             tracing::debug!("Snapcast client did not stop, aborting it");
             client_task.abort();
             Ok(())
+        }
+    }
+}
+
+/// Sleeps until `at`, or forever without it.
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The receiver's side of a worker: its AirPlay session and when to have one.
+struct Output {
+    /// The receiver's announcement, kept current by discovery.
+    receiver: watch::Receiver<Receiver>,
+    session: Option<SessionHandle>,
+    playback: Playback,
+    /// The volume in dB to apply, if any.
+    volume: Option<f64>,
+}
+
+impl Output {
+    async fn apply(&mut self, command: Option<Command>) {
+        match command {
+            Some(Command::Start) => {
+                let target = {
+                    let receiver = self.receiver.borrow();
+                    receiver.addresses.first().map(|&address| Target {
+                        address,
+                        port: receiver.port,
+                    })
+                };
+                if let Some(target) = target {
+                    tracing::info!(address = %target.address, "Starting AirPlay session");
+                    self.session = Some(airplay::start(target, self.volume));
+                } else {
+                    self.ended(&End::Failed("the receiver has no address".to_owned()));
+                }
+            }
+            Some(Command::Stop) => self.stop().await,
+            None => {}
+        }
+    }
+
+    async fn stop(&mut self) {
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        tracing::info!("Stopping AirPlay session");
+        match session.stop(SESSION_STOP_TIMEOUT).await {
+            Some(End::Stopped) | None => {}
+            Some(end) => tracing::debug!(?end, "AirPlay session ended while stopping"),
+        }
+    }
+
+    fn set_volume(&mut self, volume: Option<f64>) {
+        if self.volume == volume {
+            return;
+        }
+        self.volume = volume;
+        if let (Some(session), Some(db)) = (&self.session, volume) {
+            session.send(Control::Volume(db));
+        }
+    }
+
+    fn audio(&self, packets: Vec<Packet>) {
+        if let Some(session) = &self.session {
+            for packet in packets {
+                session.send(Control::Audio(packet));
+            }
+        }
+    }
+
+    /// The next status of the session; never without one.
+    async fn next_status(&mut self) -> Status {
+        match &mut self.session {
+            Some(session) => session.status().await.unwrap_or_else(|| {
+                Status::Ended(End::Failed("the AirPlay thread is gone".to_owned()))
+            }),
+            None => std::future::pending().await,
+        }
+    }
+
+    fn status(&mut self, status: Status) {
+        match status {
+            Status::Playing => {
+                tracing::info!("Playing on the receiver");
+                self.playback.playing();
+            }
+            Status::Ended(end) => {
+                self.session = None;
+                self.ended(&end);
+            }
+        }
+    }
+
+    fn ended(&mut self, end: &End) {
+        match end {
+            End::Stopped => tracing::info!("AirPlay session ended"),
+            End::Preempted => tracing::info!(
+                "Another sender took over the receiver; playing again once unmuted in Snapcast"
+            ),
+            End::Failed(reason) => tracing::warn!("AirPlay session failed: {reason}"),
+        }
+        if let Some(delay) = self.playback.ended(end, Instant::now()) {
+            tracing::info!("Retrying in {delay:?}");
         }
     }
 }
@@ -332,6 +491,8 @@ mod tests {
             id: "00:00:5E:00:53:01".into(),
             name: "Living Room".into(),
             control_port: 1705,
+            sync_volume: true,
+            sync_volume_max: 100,
         };
         let config = ClientConfig::from(&settings);
         assert_eq!(config.host_id, "00:00:5E:00:53:01");

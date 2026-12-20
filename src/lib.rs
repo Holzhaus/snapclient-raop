@@ -20,4 +20,6 @@ pub mod config;
 pub mod control;
 pub mod discovery;
 pub mod manager;
+pub mod playback;
 pub mod snapcast;
+pub mod volume;
