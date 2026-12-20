@@ -248,12 +248,17 @@ metadata of its group's stream. The connection is retried with backoff (1 s, dou
 
 While a session is playing, changes are sent as now-playing metadata in the running session,
 without restarting audio. A session that starts sends what is playing with its first audio
-packet. A stream without title, artist and album sends nothing. Album art is fetched from
+packet. A stream without title, artist and album sends nothing at the start of a session.
+When title, artist and album are cleared while a session runs, it sends empty now-playing
+metadata, so that the receiver does not keep showing the last track. Album art is fetched from
 `artUrl` when it changes (http only, at most 1 MiB, 5 s timeout, JPEG or PNG by content) and
 sent as `SET_PARAMETER` with the image's content type and the same `RTP-Info` header. Snapserver
 serves the art of its streams over its own HTTP server, so plain HTTP covers it; HTTPS would need
 a TLS library in the static binary and is not supported. Art that cannot be fetched is skipped
-and logged at debug level.
+and logged at debug level. When `artUrl` changes, art already sent is removed with a
+`SET_PARAMETER` of `Content-Type: image/none` and an empty body, the AirPlay way to clear it,
+before the new art is fetched. **To verify:** that the Denon clears its display and art this
+way.
 
 Metadata is sent as `SET_PARAMETER` with `Content-Type: application/x-dmap-tagged` and an
 `RTP-Info: rtptime=<RTP time of the next packet>` header, after the first audio packet.
