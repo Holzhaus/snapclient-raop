@@ -22,11 +22,12 @@ use tokio::time::Instant;
 
 use snapcast_client::{ClientCommand, ClientConfig, ClientEvent, SnapClient};
 
-use crate::airplay::{self, Control, End, SessionHandle, Status, Target};
-use crate::audio::{Converter, Packet};
+use crate::airplay::{self, Control, End, ServerClock, SessionHandle, Status, Target};
+use crate::audio::{Converter, TimedPacket};
 use crate::control;
 use crate::discovery::Receiver;
 use crate::playback::{Command, Playback};
+use crate::schedule::Schedule;
 use crate::volume::airplay_db;
 
 /// How long the client may take to stop before it is aborted.
@@ -52,6 +53,8 @@ pub struct ClientSettings {
     pub sync_volume: bool,
     /// Receiver volume in percent that a Snapcast volume of 100 % is mapped to.
     pub sync_volume_max: u16,
+    /// Whether to play in sync with the other Snapcast clients (R-11, R-13).
+    pub sync: bool,
 }
 
 /// What has to be set up for a receiver's client on the Snapcast server.
@@ -182,6 +185,14 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     let (mut client, mut events, mut frames) = SnapClient::new(settings.into());
     let commands = client.command_sender();
+    let time = std::sync::Arc::clone(&client.time_provider);
+    let clock: ServerClock = std::sync::Arc::new(move || {
+        snapcast_client::connection::now_usec()
+            + time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .diff_to_server_usec()
+    });
     let mut client_task = tokio::spawn(async move { client.run().await });
     tokio::pin!(shutdown);
 
@@ -195,8 +206,12 @@ pub async fn run(
         session: None,
         playback: Playback::new(),
         volume: None,
+        schedule: Schedule::new(settings.sync),
+        clock,
     };
     let mut converter: Option<Converter> = None;
+    // Timestamps mean nothing until the clock difference to the server is known.
+    let mut time_synced = false;
     loop {
         let retry_at = output.playback.retry_at();
         tokio::select! {
@@ -218,10 +233,10 @@ pub async fn run(
                         }
                     };
                 }
-                let Some(converter) = converter.as_mut() else {
+                let Some(converter) = converter.as_mut().filter(|_| time_synced) else {
                     continue;
                 };
-                output.audio(converter.push(&frame.samples));
+                output.audio(converter.push_timed(&frame.samples, frame.timestamp_usec));
                 let command = output.playback.audio();
                 output.apply(command).await;
             }
@@ -233,11 +248,17 @@ pub async fn run(
                     tracing::warn!(%reason, "Disconnected from Snapcast server");
                     state.disconnected();
                     converter = None;
+                    time_synced = false;
                     output.playback.no_audio();
                 }
                 // Every change comes as server settings, followed by a `VolumeChanged` with the
                 // same values, which is ignored.
-                ClientEvent::ServerSettings { volume, muted, .. } => {
+                ClientEvent::TimeSyncComplete { diff_ms } => {
+                    tracing::debug!(diff_ms, "Clock synchronized with the Snapcast server");
+                    time_synced = true;
+                }
+                ClientEvent::ServerSettings { buffer_ms, latency, volume, muted } => {
+                    output.schedule.server_settings(buffer_ms, latency);
                     let first = state.percent().is_none();
                     let was_muted = state.is_muted();
                     // The server knows the client once it has sent the settings. The mute goes
@@ -320,6 +341,10 @@ struct Output {
     playback: Playback,
     /// The volume in dB to apply, if any.
     volume: Option<f64>,
+    /// When the audio is to be heard.
+    schedule: Schedule,
+    /// The Snapcast server's clock.
+    clock: ServerClock,
 }
 
 impl Output {
@@ -335,7 +360,12 @@ impl Output {
                 };
                 if let Some(target) = target {
                     tracing::info!(address = %target.address, "Starting AirPlay session");
-                    self.session = Some(airplay::start(target, self.volume));
+                    self.schedule.restart();
+                    self.session = Some(airplay::start(
+                        target,
+                        self.volume,
+                        std::sync::Arc::clone(&self.clock),
+                    ));
                 } else {
                     self.ended(&End::Failed("the receiver has no address".to_owned()));
                 }
@@ -366,11 +396,16 @@ impl Output {
         }
     }
 
-    fn audio(&self, packets: Vec<Packet>) {
-        if let Some(session) = &self.session {
-            for packet in packets {
-                session.send(Control::Audio(packet));
-            }
+    fn audio(&mut self, packets: Vec<TimedPacket>) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let now = (self.clock)();
+        for packet in packets {
+            session.send(Control::Audio {
+                play_time: self.schedule.play_time(packet.timestamp, now),
+                samples: packet.samples,
+            });
         }
     }
 
@@ -493,6 +528,7 @@ mod tests {
             control_port: 1705,
             sync_volume: true,
             sync_volume_max: 100,
+            sync: true,
         };
         let config = ClientConfig::from(&settings);
         assert_eq!(config.host_id, "00:00:5E:00:53:01");

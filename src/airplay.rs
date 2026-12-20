@@ -17,8 +17,8 @@
 //! The AirPlay library is blocking, so every session runs on a thread of its own and is driven
 //! through channels.
 
-use std::collections::VecDeque;
 use std::net::{IpAddr, UdpSocket};
+use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,9 @@ use cidermill_airplay::pairing::TransientStyle;
 use cidermill_airplay::{Auth, ControlChannel, NtpTimestamp, OsRng};
 use tokio::sync::mpsc;
 
-use crate::audio::{FRAMES_PER_PACKET, Packet, SAMPLE_RATE};
+use crate::audio::{Packet, SAMPLE_RATE};
+use crate::schedule::LEAD_USEC;
+use crate::timeline::Timeline;
 
 /// How far ahead of playback audio is sent, as declared to the receiver. The receiver adds
 /// 0.25 s of its own. Below about 1 s, the Denon played unreliably.
@@ -39,13 +41,11 @@ pub const LATENCY: Duration = Duration::from_secs(1);
 /// Time limit for connecting and for every request on the control connection.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Most audio held for the receiver, in packets (2 s); older audio is dropped.
-const MAX_QUEUED: usize = 2 * SAMPLE_RATE as usize / FRAMES_PER_PACKET;
+/// How often the session logs what its timeline did.
+const STATS_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Audio held before playing starts, and again after the queue ran dry, in packets (about
-/// 200 ms). Snapcast audio comes in chunks of some tens of milliseconds, but a packet is sent
-/// every 8 ms: without this cushion, every gap between two chunks would be a dropout.
-const CUSHION: usize = SAMPLE_RATE as usize / 5 / FRAMES_PER_PACKET;
+/// The Snapcast server's clock: its current time in microseconds.
+pub type ServerClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 /// How long the thread sleeps at most while there is nothing to do.
 const IDLE_SLEEP: Duration = Duration::from_millis(5);
@@ -62,8 +62,14 @@ pub struct Target {
 /// What a running session is told.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Control {
-    /// Audio to play next. Audio sent before the session plays is dropped.
-    Audio(Packet),
+    /// Audio to be heard from a server time on, in microseconds. Audio that arrives too late
+    /// for its time is not played.
+    Audio {
+        /// When its first frame is to be heard.
+        play_time: i64,
+        /// The samples.
+        samples: Packet,
+    },
     /// A new volume in dB.
     Volume(f64),
     /// End the session.
@@ -150,16 +156,16 @@ impl SessionHandle {
 }
 
 /// Starts a session with the receiver at `target` on a thread of its own. The receiver is set to
-/// `volume` dB before it plays, if given.
+/// `volume` dB before it plays, if given. Audio is placed by play times on `clock`.
 #[must_use]
-pub fn start(target: Target, volume: Option<f64>) -> SessionHandle {
+pub fn start(target: Target, volume: Option<f64>, clock: ServerClock) -> SessionHandle {
     let (handle, side) = SessionHandle::pair();
     let span = tracing::Span::current();
     let spawned = std::thread::Builder::new()
         .name("airplay".to_owned())
         .spawn(move || {
             let _entered = span.enter();
-            let end = run(target, volume, &side.control, &side.status)
+            let end = run(target, volume, &clock, &side.control, &side.status)
                 .unwrap_or_else(|err| End::Failed(err.to_string()));
             let _ = side.status.send(Status::Ended(end));
         });
@@ -175,6 +181,7 @@ pub fn start(target: Target, volume: Option<f64>) -> SessionHandle {
 fn run(
     target: Target,
     mut volume: Option<f64>,
+    server_clock: &ServerClock,
     control: &std_mpsc::Receiver<Control>,
     status: &mpsc::UnboundedSender<Status>,
 ) -> cidermill_airplay::Result<End> {
@@ -204,26 +211,17 @@ fn run(
 
     let clock = Instant::now();
     let mut sender: Option<RealtimeSender> = None;
-    let mut queue: VecDeque<Packet> = VecDeque::new();
-    let silence: Packet = vec![0; FRAMES_PER_PACKET * 2];
+    let mut timeline = Timeline::new();
     let mut stopping = false;
-    let mut primed = false;
-    let mut underruns: u64 = 0;
-    let mut overflow_logged = false;
+    let mut stats_at = Duration::ZERO;
+    let mut logged = timeline.stats();
     let mut buffer = [0u8; 2048];
     loop {
         loop {
             match control.try_recv() {
-                Ok(Control::Audio(packet)) => {
-                    if sender.is_none() || stopping {
-                        continue;
-                    }
-                    queue.push_back(packet);
-                    if queue.len() > MAX_QUEUED {
-                        queue.pop_front();
-                        if !std::mem::replace(&mut overflow_logged, true) {
-                            tracing::warn!("Audio arrives faster than it is played, dropping some");
-                        }
+                Ok(Control::Audio { play_time, samples }) => {
+                    if !stopping {
+                        timeline.push(play_time, samples);
                     }
                 }
                 Ok(Control::Volume(db)) => {
@@ -278,23 +276,37 @@ fn run(
                 while let Ok((read, from)) = control_socket.recv_from(&mut buffer) {
                     sender.receive_control(&buffer[..read], from);
                 }
-                match sender.next_action(now, NtpTimestamp::now()) {
+                // A sync packet names the next packet's RTP time as playing at the NTP time
+                // given here, so that is the time the packet is due, not the time now.
+                let due = sender.next_packet_due();
+                let ntp = if due >= now {
+                    NtpTimestamp::now().wrapping_add(due - now)
+                } else {
+                    NtpTimestamp::now().wrapping_sub(now - due)
+                };
+                match sender.next_action(now, ntp) {
                     RealtimeAction::Send(out) => {
                         let _ = control_socket.send_to(out.data, out.to);
                     }
                     RealtimeAction::Audio => {
                         sender.skip_to_backlog(sender.next_packet_due(), now);
-                        if !primed && queue.len() >= CUSHION {
-                            primed = true;
-                        } else if primed && queue.is_empty() {
-                            primed = false;
-                            underruns += 1;
-                            if underruns.is_power_of_two() {
-                                tracing::warn!(underruns, "Audio ran out, playing silence");
+                        // A packet sent when it is due is heard the declared latency plus the
+                        // receiver's own delay later: take the audio meant for then.
+                        let due = sender.next_packet_due();
+                        #[allow(clippy::cast_precision_loss)]
+                        let heard = server_clock() as f64
+                            + (due.as_secs_f64() - now.as_secs_f64()) * 1e6
+                            + LEAD_USEC as f64;
+                        let packet = timeline.pull(heard);
+                        if now >= stats_at + STATS_INTERVAL {
+                            stats_at = now;
+                            let stats = timeline.stats();
+                            if stats != logged {
+                                tracing::debug!(?stats, "Timeline");
+                                logged = stats;
                             }
                         }
-                        let packet = if primed { queue.pop_front() } else { None };
-                        let bytes = sender.packet(packet.as_deref().unwrap_or(&silence))?;
+                        let bytes = sender.packet(&packet)?;
                         match data.send(bytes) {
                             Ok(_) => {}
                             // The receiver closed the stream's ports: another sender took over.

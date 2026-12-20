@@ -19,10 +19,30 @@ mod common;
 use std::time::Duration;
 
 use common::fake_receiver::{Event, FakeReceiver};
-use snapplay::airplay::{self, Control, End, Status, Target};
-use snapplay::audio::FRAMES_PER_PACKET;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use snapcast_client::connection::now_usec;
+use snapplay::airplay::{self, Control, End, ServerClock, Status, Target};
+use snapplay::audio::{FRAMES_PER_PACKET, SAMPLE_RATE};
+use snapplay::schedule::LEAD_USEC;
 
 const WAIT: Duration = Duration::from_secs(10);
+
+/// The local steady clock stands in for the Snapcast server's.
+fn clock() -> ServerClock {
+    Arc::new(now_usec)
+}
+
+fn start(receiver: &FakeReceiver) -> airplay::SessionHandle {
+    airplay::start(target(receiver), Some(-20.0), clock())
+}
+
+/// Length of `frames` frames in microseconds.
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+fn usec(frames: usize) -> i64 {
+    (frames as f64 * 1_000_000.0 / f64::from(SAMPLE_RATE)).round() as i64
+}
 
 fn target(receiver: &FakeReceiver) -> Target {
     Target {
@@ -51,11 +71,14 @@ async fn wait_playing(session: &mut airplay::SessionHandle) {
 #[tokio::test(flavor = "multi_thread")]
 async fn audio_and_volume_reach_the_receiver() {
     let receiver = FakeReceiver::start();
-    let mut session = airplay::start(target(&receiver), Some(-20.0));
+    let mut session = start(&receiver);
     wait_playing(&mut session).await;
-    // More than the cushion held before playing.
-    for _ in 0..60 {
-        assert!(session.send(Control::Audio(packet(1000, -1000))));
+    // Half a second of audio, to be heard from 0.2 s after the earliest possible time on.
+    let first = now_usec() + LEAD_USEC + 200_000;
+    for n in 0..60 {
+        let play_time = first + usec(n * FRAMES_PER_PACKET);
+        let samples = packet(1000, -1000);
+        assert!(session.send(Control::Audio { play_time, samples }));
     }
     assert!(
         receiver.wait_for(WAIT, |events| has_audio(events, 1000, -1000)),
@@ -81,7 +104,7 @@ async fn audio_and_volume_reach_the_receiver() {
 #[tokio::test(flavor = "multi_thread")]
 async fn without_audio_silence_is_sent() {
     let receiver = FakeReceiver::start();
-    let mut session = airplay::start(target(&receiver), Some(-20.0));
+    let mut session = start(&receiver);
     wait_playing(&mut session).await;
     assert!(receiver.wait_for(WAIT, |events| has_audio(events, 0, 0)));
     assert_eq!(session.stop(WAIT).await, Some(End::Stopped));
@@ -90,7 +113,7 @@ async fn without_audio_silence_is_sent() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_takeover_ends_the_session_as_preempted() {
     let receiver = FakeReceiver::start();
-    let mut session = airplay::start(target(&receiver), Some(-20.0));
+    let mut session = start(&receiver);
     wait_playing(&mut session).await;
     receiver.preempt();
     let status = tokio::time::timeout(WAIT, session.status()).await.unwrap();
@@ -111,6 +134,7 @@ async fn an_unreachable_receiver_fails() {
             port,
         },
         Some(-20.0),
+        clock(),
     );
     let status = tokio::time::timeout(WAIT, session.status()).await.unwrap();
     assert!(
@@ -122,6 +146,59 @@ async fn an_unreachable_receiver_fails() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_can_be_stopped_before_it_plays() {
     let receiver = FakeReceiver::start();
-    let session = airplay::start(target(&receiver), Some(-20.0));
+    let session = start(&receiver);
+    assert_eq!(session.stop(WAIT).await, Some(End::Stopped));
+}
+
+/// The fake receiver's wall clock minus the steady clock, in microseconds.
+#[allow(clippy::cast_possible_truncation)]
+fn wall_minus_steady() -> f64 {
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_micros() as f64;
+    wall - now_usec() as f64
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_is_heard_at_its_play_time() {
+    let receiver = FakeReceiver::start();
+    let mut session = start(&receiver);
+    wait_playing(&mut session).await;
+
+    // Two seconds of silence with one marked frame at 1.5 s, sent in packets as they come.
+    let first = now_usec() + LEAD_USEC + 300_000;
+    let marked = SAMPLE_RATE as usize * 3 / 2;
+    for n in 0..(2 * SAMPLE_RATE as usize / FRAMES_PER_PACKET) {
+        let mut samples = vec![0; FRAMES_PER_PACKET * 2];
+        let start = n * FRAMES_PER_PACKET;
+        if (start..start + FRAMES_PER_PACKET).contains(&marked) {
+            samples[2 * (marked - start)] = 12_345;
+        }
+        let play_time = first + usec(start);
+        assert!(session.send(Control::Audio { play_time, samples }));
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let intended = (first + usec(marked)) as f64 + wall_minus_steady();
+
+    let heard = |events: &[Event]| {
+        events.windows(2).find_map(|pair| match pair {
+            [Event::Audio(samples), Event::Heard(at)] => {
+                let index = samples.iter().step_by(2).position(|&s| s == 12_345)?;
+                #[allow(clippy::cast_precision_loss)]
+                Some(at * 1e6 + index as f64 * 1e6 / f64::from(SAMPLE_RATE))
+            }
+            _ => None,
+        })
+    };
+    assert!(
+        receiver.wait_for(WAIT, |events| heard(events).is_some()),
+        "marker arrived"
+    );
+    let error_ms = (heard(&receiver.events()).unwrap() - intended) / 1000.0;
+    assert!(
+        error_ms.abs() < 0.5,
+        "heard {error_ms:+.3} ms off its play time"
+    );
     assert_eq!(session.stop(WAIT).await, Some(End::Stopped));
 }

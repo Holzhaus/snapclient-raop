@@ -253,6 +253,8 @@ pub struct SnapcastWorkers {
     pub sync_volume: bool,
     /// Receiver volume in percent that a Snapcast volume of 100 % is mapped to.
     pub sync_volume_max: u16,
+    /// Whether receivers play in sync with the other Snapcast clients.
+    pub sync: bool,
 }
 
 impl WorkerFactory for SnapcastWorkers {
@@ -265,6 +267,7 @@ impl WorkerFactory for SnapcastWorkers {
             control_port: self.control_port,
             sync_volume: self.sync_volume,
             sync_volume_max: self.sync_volume_max,
+            sync: self.sync,
         };
         let span = tracing::info_span!("receiver", name = receiver.name);
         WorkerHandle::spawn(receiver, move |receiver, shutdown| {
