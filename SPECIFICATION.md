@@ -98,11 +98,13 @@ Before the worker connects, the DeviceManager looks the client up in `Server.Get
 fails, it retries with backoff (1 s up to 60 s) and starts no worker until it has an answer:
 guessing would either mute a client the user has set up or let a new one play. If the snapserver
 does not know the client, the worker treats it as new: on the first server settings it receives,
-it mutes the client by sending its own volume as muted (`ClientInfo`, the same message a
-snapclient sends when its volume is changed locally), and it starts no session until then (R-4).
-The client does not play before it is muted, so there is no window in which a new client would
-briefly play. **Measured** against snapserver 0.35: the server applies the mute but does not send
-it back, and a reconnecting client is not muted again.
+it mutes the client with `Client.SetVolume`, and only then sets the name. The client counts as
+muted, and no session starts, until the server reports it muted (R-4). Settings the server sent
+before it applied the mute therefore never read as someone unmuting the client. If muting fails,
+it is tried again with the next settings or after a reconnect. **Measured** against snapserver
+0.35: muting through the client's own `ClientInfo` is applied but not reported back, and a
+`Client.SetName` makes the server send the settings again, so a mute sent that way raced the
+name change and a stale report read as an unmute.
 
 ### Snapserver discovery (R-8, R-9)
 

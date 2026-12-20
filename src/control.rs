@@ -52,6 +52,23 @@ pub async fn set_name(host: &str, port: u16, id: &str, name: &str) -> anyhow::Re
     .map(drop)
 }
 
+/// Mutes the client `id`, keeping its volume at `percent`.
+///
+/// # Errors
+///
+/// The server could not be reached or refused the change.
+pub async fn mute(host: &str, port: u16, id: &str, percent: u16) -> anyhow::Result<()> {
+    let volume = json!({"muted": true, "percent": percent});
+    request(
+        host,
+        port,
+        "Client.SetVolume",
+        json!({"id": id, "volume": volume}),
+    )
+    .await
+    .map(drop)
+}
+
 /// Sends one request and returns its result.
 async fn request(host: &str, port: u16, method: &str, params: Value) -> anyhow::Result<Value> {
     tokio::time::timeout(TIMEOUT, request_untimed(host, port, method, params))
@@ -175,6 +192,20 @@ mod tests {
         assert_eq!(
             request["params"],
             json!({"id": "00:00:5E:00:53:01", "name": "Living Room"})
+        );
+    }
+
+    #[tokio::test]
+    async fn clients_are_muted() {
+        let (port, request) = fake_server(json!({"result": {}})).await;
+        mute("127.0.0.1", port, "00:00:5E:00:53:01", 80)
+            .await
+            .unwrap();
+        let request = request.await.unwrap();
+        assert_eq!(request["method"], "Client.SetVolume");
+        assert_eq!(
+            request["params"],
+            json!({"id": "00:00:5E:00:53:01", "volume": {"muted": true, "percent": 80}})
         );
     }
 

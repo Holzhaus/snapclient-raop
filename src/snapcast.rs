@@ -75,9 +75,10 @@ pub struct Format {
 pub struct ClientState {
     /// Whether the server did not know the client, so that it has to be muted first.
     new: bool,
-    /// Whether the new client has been muted: the server reported it muted, or the mute was sent.
-    /// The server applies a mute the client sends without reporting it back.
-    muted_once: bool,
+    /// Whether the server has reported the client muted since it was found to be new.
+    confirmed_muted: bool,
+    /// Whether the mute was requested over the current connection.
+    mute_requested: bool,
     /// The last volume the server reported: percent and mute.
     volume: Option<(u16, bool)>,
     /// Format of the audio currently received.
@@ -90,29 +91,33 @@ impl ClientState {
     pub fn new(new: bool) -> Self {
         Self {
             new,
-            muted_once: false,
+            confirmed_muted: false,
+            mute_requested: false,
             volume: None,
             format: None,
         }
     }
 
-    /// The server reported the client's volume. Returns a command to send to the server.
+    /// The server reported the client's volume. Returns whether the client has to be muted now.
     ///
     /// A new client is muted before anything else happens, so that a receiver only plays once
-    /// someone unmutes it (R-4).
-    /// The command must be sent over the connection the volume came from: it counts as applied.
-    pub fn volume(&mut self, percent: u16, muted: bool) -> Option<ClientCommand> {
-        if !self.new || self.muted_once || muted {
-            self.muted_once |= muted;
-            self.volume = Some((percent, muted));
-            return None;
+    /// someone unmutes it (R-4). It counts as muted until the server reports it muted: a report
+    /// the server sent before it applied the mute must not read as someone unmuting it.
+    pub fn volume(&mut self, percent: u16, muted: bool) -> bool {
+        self.volume = Some((percent, muted));
+        if !self.new || self.confirmed_muted {
+            return false;
         }
-        self.muted_once = true;
-        self.volume = Some((percent, true));
-        Some(ClientCommand::SetVolume {
-            volume: percent,
-            muted: true,
-        })
+        if muted {
+            self.confirmed_muted = true;
+            return false;
+        }
+        !std::mem::replace(&mut self.mute_requested, true)
+    }
+
+    /// Muting the client failed; it is tried again with the next report.
+    pub fn mute_failed(&mut self) {
+        self.mute_requested = false;
     }
 
     /// Audio arrived in `format`. Returns whether audio (re)started with it.
@@ -122,15 +127,16 @@ impl ClientState {
 
     /// The connection to the server was lost.
     pub fn disconnected(&mut self) {
+        self.mute_requested = false;
         self.volume = None;
         self.format = None;
     }
 
-    /// Whether the client counts as muted. A new client counts as muted until it has been muted
-    /// once, and every client until the server has reported its volume.
+    /// Whether the client counts as muted. A new client counts as muted until the server
+    /// confirms the mute, and every client until the server has reported its volume.
     #[must_use]
     pub fn is_muted(&self) -> bool {
-        (self.new && !self.muted_once) || self.volume.is_none_or(|(_, muted)| muted)
+        (self.new && !self.confirmed_muted) || self.volume.is_none_or(|(_, muted)| muted)
     }
 
     /// The volume in percent, once the server has reported it.
@@ -186,10 +192,23 @@ pub async fn run(
                     state.disconnected();
                 }
                 // Every change comes as server settings, followed by a `VolumeChanged` with the
-                // same values, which is ignored: after a mute was sent, its stale copy would read
-                // as the user unmuting the client.
+                // same values, which is ignored.
                 ClientEvent::ServerSettings { volume, muted, .. } => {
-                    // The server knows the client once it has sent the settings.
+                    let first = state.percent().is_none();
+                    let was_muted = state.is_muted();
+                    // The server knows the client once it has sent the settings. The mute goes
+                    // first, so that no later report predates it.
+                    if state.volume(volume, muted) {
+                        match control::mute(&settings.host, settings.control_port, &settings.id, volume)
+                            .await
+                        {
+                            Ok(()) => tracing::info!("Muted the new Snapcast client"),
+                            Err(err) => {
+                                tracing::warn!("Failed to mute the new Snapcast client: {err:#}");
+                                state.mute_failed();
+                            }
+                        }
+                    }
                     if set_name {
                         match control::set_name(
                             &settings.host, settings.control_port, &settings.id, &settings.name,
@@ -201,16 +220,9 @@ pub async fn run(
                                 set_name = false;
                             }
                             Err(err) => tracing::warn!(
-                                "Failed to name the Snapcast client, retrying on reconnect: {err:#}"
+                                "Failed to name the Snapcast client, retrying with the next \
+                                 settings: {err:#}"
                             ),
-                        }
-                    }
-                    let first = state.percent().is_none();
-                    let was_muted = state.is_muted();
-                    if let Some(command) = state.volume(volume, muted) {
-                        tracing::info!("Muting the new Snapcast client");
-                        if commands.send(command).await.is_err() {
-                            break;
                         }
                     }
                     let muted = state.is_muted();
@@ -249,10 +261,6 @@ mod tests {
         channels: 2,
     };
 
-    fn is_mute(command: Option<ClientCommand>, percent: u16) -> bool {
-        matches!(command, Some(ClientCommand::SetVolume { volume, muted: true }) if volume == percent)
-    }
-
     #[test]
     fn known_clients_are_left_alone() {
         let mut state = ClientState::new(false);
@@ -260,43 +268,44 @@ mod tests {
             state.is_muted(),
             "muted until the server reports the volume"
         );
-        assert!(state.volume(80, false).is_none());
+        assert!(!state.volume(80, false));
         assert!(!state.is_muted());
         assert_eq!(state.percent(), Some(80));
-        assert!(state.volume(80, true).is_none());
+        assert!(!state.volume(80, true));
         assert!(state.is_muted());
     }
 
     #[test]
     fn new_clients_are_muted_once_and_keep_their_volume() {
         let mut state = ClientState::new(true);
+        assert!(state.volume(100, false));
         assert!(state.is_muted());
-        assert!(is_mute(state.volume(100, false), 100));
-        // The server does not report the mute back; the next report is the user unmuting it.
+        // A report from before the mute is not someone unmuting the client.
+        assert!(!state.volume(100, false));
         assert!(state.is_muted());
-        assert!(state.volume(60, false).is_none());
+        assert!(!state.volume(100, true));
+        assert!(state.is_muted());
+        // Once confirmed, the user can unmute it.
+        assert!(!state.volume(60, false));
         assert!(!state.is_muted());
-        assert_eq!(state.percent(), Some(60));
     }
 
     #[test]
-    fn new_clients_are_not_muted_again_after_a_reconnect() {
+    fn failed_mutes_are_tried_again() {
         let mut state = ClientState::new(true);
-        assert!(is_mute(state.volume(100, false), 100));
+        assert!(state.volume(100, false));
+        state.mute_failed();
+        assert!(state.volume(100, false));
         state.disconnected();
-        assert!(
-            state.is_muted(),
-            "muted until the server reports the volume"
-        );
-        assert!(state.volume(100, false).is_none());
-        assert!(!state.is_muted());
+        assert!(state.volume(100, false), "again after a reconnect");
+        assert!(state.is_muted());
     }
 
     #[test]
     fn new_clients_that_are_muted_already_are_not_muted_again() {
         let mut state = ClientState::new(true);
-        assert!(state.volume(30, true).is_none());
-        assert!(state.volume(30, false).is_none());
+        assert!(!state.volume(30, true));
+        assert!(!state.volume(30, false));
         assert!(!state.is_muted());
     }
 
