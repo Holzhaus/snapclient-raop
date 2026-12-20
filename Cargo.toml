@@ -1,0 +1,10 @@
+[package]
+name = "snapplay"
+version = "0.1.0"
+edition = "2024"
+description = "Play a Snapcast stream on AirPlay 2 receivers, in sync with the other Snapcast clients"
+license = "GPL-3.0-only"
+repository = "https://github.com/Holzhaus/snapplay"
+publish = false
+
+[dependencies]
