@@ -158,6 +158,15 @@ Triggers:
 
 Silence is only counted when all samples are exactly zero. Quiet passages and fades never are.
 
+The idle timer runs from the first moment the stream was idle or silent, or from the last chunk,
+whichever is earlier; it is reset by a non-silent chunk of a stream that is not idle, and by the
+stream going from `idle` to `playing`. Silence and an idle stream are not audio that starts a
+session: an unmute while the stream is silent starts it with the first non-silent chunk. When
+the timer expires, a session ends and a pending retry is cancelled; a Preempted worker stays
+Preempted, but the next audio counts as playback started from Snapcast again (R-20). With
+`SNAPPLAY_IDLE_TIMEOUT=0` there is no timer, every chunk counts as audio, and a Preempted worker
+only plays again after an unmute.
+
 ## Timing and synchronization
 
 ### Clocks (R-11)
@@ -238,9 +247,9 @@ was not tried.
 
 ## Metadata (R-21, R-22)
 
-A control connection of its own follows the stream properties of every stream
-(`Server.GetStatus` on connect, then `Stream.OnProperties` and `Stream.OnUpdate`): `title`,
-`artist` (list, joined with ", "), `album` and `artUrl`. It also follows which group plays which
+A control connection of its own follows the status (`idle` or not, for the idle timer) and the
+stream properties of every stream (`Server.GetStatus` on connect, then `Stream.OnProperties` and
+`Stream.OnUpdate`): `title`, `artist` (list, joined with ", "), `album` and `artUrl`. It also follows which group plays which
 stream (`Group.OnStreamChanged`, `Server.OnUpdate`); for notifications that do not say enough,
 such as a client that connects, it asks for the whole status again. Each client gets the
 metadata of its group's stream. The connection is retried with backoff (1 s, doubling up to

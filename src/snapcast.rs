@@ -27,6 +27,7 @@ use crate::artwork::{self, Artwork};
 use crate::audio::{Converter, TimedPacket};
 use crate::control;
 use crate::discovery::Receiver;
+use crate::idle::{self, IdleTimer};
 use crate::metadata::{ByClient, Metadata, client_key};
 use crate::playback::{Command, Playback};
 use crate::schedule::Schedule;
@@ -57,6 +58,9 @@ pub struct ClientSettings {
     pub sync_volume_max: u16,
     /// Whether to play in sync with the other Snapcast clients (R-11, R-13).
     pub sync: bool,
+    /// How long the stream may be idle or silent before the session ends, or `None` for never
+    /// (R-18).
+    pub idle_timeout: Option<Duration>,
 }
 
 /// What has to be set up for a receiver's client on the Snapcast server.
@@ -214,6 +218,7 @@ pub async fn run(
         metadata: Metadata::default(),
         artwork: None,
     };
+    let mut idle = IdleTimer::new(settings.idle_timeout);
     let key = client_key(&settings.id);
     let mut artwork_fetch: Option<tokio::task::JoinHandle<(String, anyhow::Result<Artwork>)>> =
         None;
@@ -223,11 +228,20 @@ pub async fn run(
     let mut time_synced = false;
     loop {
         let retry_at = output.playback.retry_at();
+        let idle_at = idle.deadline();
         tokio::select! {
             () = &mut shutdown => break,
             status = output.next_status() => output.status(status),
             Ok(()) = metadata.changed() => {
-                let current = metadata.borrow_and_update().get(&key).cloned().unwrap_or_default();
+                let state = metadata.borrow_and_update().get(&key).cloned().unwrap_or_default();
+                if idle.stream_idle(state.idle, Instant::now()) {
+                    tracing::debug!("Stream playing");
+                    let command = output.playback.audio();
+                    output.apply(command).await;
+                } else if state.idle {
+                    tracing::debug!("Stream idle");
+                }
+                let current = state.metadata;
                 if current.art_url != output.metadata.art_url {
                     if let Some(fetch) = artwork_fetch.take() {
                         fetch.abort();
@@ -261,6 +275,18 @@ pub async fn run(
                 let command = output.playback.tick(Instant::now());
                 output.apply(command).await;
             }
+            () = sleep_until(idle_at) => {
+                if idle.expire(Instant::now()) {
+                    let command = output.playback.idle();
+                    if command.is_some() {
+                        tracing::info!(
+                            "No audio for {:?}, letting the receiver go",
+                            settings.idle_timeout.unwrap_or_default()
+                        );
+                    }
+                    output.apply(command).await;
+                }
+            }
             Some(frame) = frames.recv() => {
                 let format = Format { sample_rate: frame.sample_rate, channels: frame.channels };
                 if state.audio(format) {
@@ -273,12 +299,15 @@ pub async fn run(
                         }
                     };
                 }
+                let playable = idle.chunk(idle::is_silent(&frame.samples), Instant::now());
                 let Some(converter) = converter.as_mut().filter(|_| time_synced) else {
                     continue;
                 };
                 output.audio(converter.push_timed(&frame.samples, frame.timestamp_usec));
-                let command = output.playback.audio();
-                output.apply(command).await;
+                if playable {
+                    let command = output.playback.audio();
+                    output.apply(command).await;
+                }
             }
             Some(event) = events.recv() => match event {
                 ClientEvent::Connected { host, port } => {
@@ -614,6 +643,7 @@ mod tests {
             sync_volume: true,
             sync_volume_max: 100,
             sync: true,
+            idle_timeout: None,
         };
         let config = ClientConfig::from(&settings);
         assert_eq!(config.host_id, "00:00:5E:00:53:01");

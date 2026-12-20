@@ -256,6 +256,8 @@ pub struct SnapcastWorkers {
     pub sync_volume_max: u16,
     /// Whether receivers play in sync with the other Snapcast clients.
     pub sync: bool,
+    /// How long a stream may be idle or silent before a session ends, or `None` for never.
+    pub idle_timeout: Option<Duration>,
     /// What every client's stream is playing.
     pub metadata: watch::Receiver<ByClient>,
 }
@@ -271,6 +273,7 @@ impl WorkerFactory for SnapcastWorkers {
             sync_volume: self.sync_volume,
             sync_volume_max: self.sync_volume_max,
             sync: self.sync,
+            idle_timeout: self.idle_timeout,
         };
         let span = tracing::info_span!("receiver", name = receiver.name);
         let metadata = self.metadata.clone();

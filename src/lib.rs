@@ -20,6 +20,7 @@ pub mod audio;
 pub mod config;
 pub mod control;
 pub mod discovery;
+pub mod idle;
 pub mod manager;
 pub mod metadata;
 pub mod playback;

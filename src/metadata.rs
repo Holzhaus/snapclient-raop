@@ -12,10 +12,11 @@
 //
 // SPDX-License-Identifier: GPL-3.0
 
-//! Now-playing information from the Snapcast server (R-21).
+//! Now-playing information and stream status from the Snapcast server (R-18, R-21).
 //!
-//! One control connection follows the properties of every stream and which group plays which
-//! stream, and publishes what each client's stream is playing.
+//! One control connection follows the status and properties of every stream and which group
+//! plays which stream, and publishes what each client's stream is playing and whether it is
+//! idle.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -97,8 +98,28 @@ impl Metadata {
     }
 }
 
-/// What each client's stream is playing, by client ID in lower case.
-pub type ByClient = HashMap<String, Metadata>;
+/// What a stream is playing, and whether it plays at all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamState {
+    /// What it is playing.
+    pub metadata: Metadata,
+    /// Whether the server reports it idle.
+    pub idle: bool,
+}
+
+impl StreamState {
+    /// The state in a `stream` object, as in `Server.GetStatus` and `Stream.OnUpdate`.
+    #[must_use]
+    pub fn from_stream(stream: &Value) -> Self {
+        Self {
+            metadata: Metadata::from_properties(&stream["properties"]),
+            idle: stream["status"] == "idle",
+        }
+    }
+}
+
+/// The state of each client's stream, by client ID in lower case.
+pub type ByClient = HashMap<String, StreamState>;
 
 /// The key of a client ID in [`ByClient`].
 #[must_use]
@@ -118,7 +139,7 @@ enum Applied {
 /// The server's streams and groups, as far as metadata is concerned.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct View {
-    streams: HashMap<String, Metadata>,
+    streams: HashMap<String, StreamState>,
     /// Group ID to its stream and its clients.
     groups: HashMap<String, (String, Vec<String>)>,
 }
@@ -132,7 +153,7 @@ impl View {
             .flatten()
             .filter_map(|stream| {
                 let id = stream["id"].as_str()?.to_owned();
-                Some((id, Metadata::from_properties(&stream["properties"])))
+                Some((id, StreamState::from_stream(stream)))
             })
             .collect();
         let groups = server["groups"]
@@ -158,10 +179,10 @@ impl View {
         self.groups
             .values()
             .flat_map(|(stream, clients)| {
-                let metadata = self.streams.get(stream).cloned().unwrap_or_default();
+                let state = self.streams.get(stream).cloned().unwrap_or_default();
                 clients
                     .iter()
-                    .map(move |client| (client.clone(), metadata.clone()))
+                    .map(move |client| (client.clone(), state.clone()))
             })
             .collect()
     }
@@ -169,16 +190,17 @@ impl View {
     fn apply(&mut self, method: &str, params: &Value) -> Applied {
         match method {
             "Stream.OnProperties" => {
+                // The properties only: the status stays.
                 if let Some(id) = params["id"].as_str() {
                     let metadata = Metadata::from_properties(&params["properties"]);
-                    self.streams.insert(id.to_owned(), metadata);
+                    self.streams.entry(id.to_owned()).or_default().metadata = metadata;
                 }
                 Applied::Done
             }
             "Stream.OnUpdate" => {
                 if let Some(id) = params["id"].as_str() {
-                    let metadata = Metadata::from_properties(&params["stream"]["properties"]);
-                    self.streams.insert(id.to_owned(), metadata);
+                    let state = StreamState::from_stream(&params["stream"]);
+                    self.streams.insert(id.to_owned(), state);
                 }
                 Applied::Done
             }
@@ -328,8 +350,8 @@ mod tests {
     fn server() -> Value {
         json!({
             "streams": [
-                {"id": "Radio", "properties": properties("Song")},
-                {"id": "Other", "properties": {"metadata": {}}}
+                {"id": "Radio", "status": "playing", "properties": properties("Song")},
+                {"id": "Other", "status": "idle", "properties": {"metadata": {}}}
             ],
             "groups": [
                 {"id": "g1", "stream_id": "Radio", "clients": [{"id": "00:00:5E:00:53:01"}]},
@@ -360,11 +382,11 @@ mod tests {
     fn every_client_gets_the_metadata_of_its_group_stream() {
         let view = View::from_server(&server());
         let by_client = view.by_client();
-        assert_eq!(
-            by_client[&client_key("00:00:5E:00:53:01")].title.as_deref(),
-            Some("Song")
-        );
-        assert!(by_client["kitchen"].is_empty());
+        let radio = &by_client[&client_key("00:00:5E:00:53:01")];
+        assert_eq!(radio.metadata.title.as_deref(), Some("Song"));
+        assert!(!radio.idle);
+        assert!(by_client["kitchen"].metadata.is_empty());
+        assert!(by_client["kitchen"].idle);
     }
 
     #[test]
@@ -376,9 +398,34 @@ mod tests {
         );
         assert_eq!(applied, Applied::Done);
         assert_eq!(
-            view.by_client()["00:00:5e:00:53:01"].title.as_deref(),
+            view.by_client()["00:00:5e:00:53:01"]
+                .metadata
+                .title
+                .as_deref(),
             Some("Next")
         );
+
+        // The radio goes idle, then gets new properties: it stays idle.
+        let applied = view.apply(
+            "Stream.OnUpdate",
+            &json!({"id": "Radio", "stream": {"id": "Radio", "status": "idle",
+                "properties": properties("Next")}}),
+        );
+        assert_eq!(applied, Applied::Done);
+        assert!(view.by_client()["00:00:5e:00:53:01"].idle);
+        view.apply(
+            "Stream.OnProperties",
+            &json!({"id": "Radio", "properties": properties("Last")}),
+        );
+        let radio = &view.by_client()["00:00:5e:00:53:01"];
+        assert!(radio.idle);
+        assert_eq!(radio.metadata.title.as_deref(), Some("Last"));
+        view.apply(
+            "Stream.OnUpdate",
+            &json!({"id": "Radio", "stream": {"id": "Radio", "status": "playing",
+                "properties": properties("Next")}}),
+        );
+        assert!(!view.by_client()["00:00:5e:00:53:01"].idle);
 
         // The kitchen switches to the radio.
         let applied = view.apply(
@@ -386,7 +433,9 @@ mod tests {
             &json!({"id": "g2", "stream_id": "Radio"}),
         );
         assert_eq!(applied, Applied::Done);
-        assert_eq!(view.by_client()["kitchen"].title.as_deref(), Some("Next"));
+        let kitchen = &view.by_client()["kitchen"];
+        assert_eq!(kitchen.metadata.title.as_deref(), Some("Next"));
+        assert!(!kitchen.idle, "the idle state follows the new stream");
 
         assert_eq!(
             view.apply("Client.OnVolumeChanged", &json!({})),
@@ -445,7 +494,7 @@ mod tests {
             updates
                 .borrow()
                 .get("00:00:5e:00:53:01")
-                .and_then(|m| m.title.clone())
+                .and_then(|state| state.metadata.title.clone())
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             while title(&updates).as_deref() != Some("Next") {
