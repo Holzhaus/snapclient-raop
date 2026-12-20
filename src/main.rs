@@ -16,8 +16,10 @@
 
 use clap::Parser;
 use snapplay::config::Config;
-use snapplay::discovery::{self, Event};
+use snapplay::discovery;
+use snapplay::manager::{ControlLookup, Manager, SnapcastWorkers};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 /// Number of discovery events buffered.
 const EVENT_BUFFER: usize = 16;
@@ -32,34 +34,45 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Starting snapplay");
     tracing::debug!(?config, "Configuration");
 
-    let (events_tx, mut events_rx) = mpsc::channel(EVENT_BUFFER);
+    let shutdown = CancellationToken::new();
+    tokio::spawn({
+        let shutdown = shutdown.clone();
+        async move {
+            wait_for_signal().await;
+            tracing::info!("Shutting down");
+            shutdown.cancel();
+        }
+    });
+
+    let Some(host) = config.snapserver_host.clone() else {
+        anyhow::bail!("Set SNAPPLAY_SNAPSERVER_HOST to the host of the Snapcast server");
+    };
+    let port = config.snapserver_port;
+
+    let (events_tx, events_rx) = mpsc::channel(EVENT_BUFFER);
     let discovery = discovery::run(
         {
             let config = config.clone();
             move |name: &str| config.is_receiver_used(name)
         },
         events_tx,
-        async {
-            wait_for_signal().await;
-            tracing::info!("Shutting down");
+        shutdown.clone().cancelled_owned(),
+    );
+    let manager = Manager::new(
+        ControlLookup {
+            host: host.clone(),
+            port: config.snapserver_control_port,
+        },
+        SnapcastWorkers {
+            host,
+            port,
+            control_port: config.snapserver_control_port,
         },
     );
-    let receivers = async {
-        while let Some(event) = events_rx.recv().await {
-            match event {
-                Event::Added(r) => tracing::info!(
-                    name = r.name, id = r.id, addresses = ?r.addresses, port = r.port,
-                    model = r.model, "Found receiver"
-                ),
-                Event::Changed(r) => tracing::info!(
-                    name = r.name, id = r.id, addresses = ?r.addresses, port = r.port,
-                    "Receiver changed"
-                ),
-                Event::Removed(r) => tracing::info!(name = r.name, id = r.id, "Receiver gone"),
-            }
-        }
-    };
-    let (result, ()) = tokio::join!(discovery, receivers);
+    let (result, ()) = tokio::join!(
+        discovery,
+        manager.run(events_rx, shutdown.clone().cancelled_owned())
+    );
     result
 }
 

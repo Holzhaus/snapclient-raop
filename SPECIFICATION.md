@@ -88,11 +88,21 @@ Each worker runs one `snapcast-client` instance with:
   restarts (R-3),
 - `client_name` = the AirPlay name.
 
-Before the worker connects, the DeviceManager looks the client ID up in `Server.GetStatus`. If
-the snapserver does not know the client, the worker treats it as new: as soon as the client
-appears on the server, the DeviceManager sets it to muted with `Client.SetVolume`, and the worker
-starts no session until it has seen the client muted (R-4). This closes the window in which a new
-client would briefly play.
+Snapserver shows `client_name` only as the client software's name; its user interfaces show the
+configured client name, or the bridge's host name if there is none. So the worker also sets the
+configured name with `Client.SetName` once the client has connected, if it is empty, or if it is
+still the receiver's old AirPlay name after a rename. A name the user gave in Snapcast is kept
+(R-2).
+
+Before the worker connects, the DeviceManager looks the client up in `Server.GetStatus`. If that
+fails, it retries with backoff (1 s up to 60 s) and starts no worker until it has an answer:
+guessing would either mute a client the user has set up or let a new one play. If the snapserver
+does not know the client, the worker treats it as new: on the first server settings it receives,
+it mutes the client by sending its own volume as muted (`ClientInfo`, the same message a
+snapclient sends when its volume is changed locally), and it starts no session until then (R-4).
+The client does not play before it is muted, so there is no window in which a new client would
+briefly play. **Measured** against snapserver 0.35: the server applies the mute but does not send
+it back, and a reconnecting client is not muted again.
 
 ### Snapserver discovery (R-8, R-9)
 
