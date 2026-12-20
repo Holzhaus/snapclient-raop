@@ -1,0 +1,302 @@
+# Specification
+
+This document describes how snapplay meets the [requirements](REQUIREMENTS.md). References such
+as (R-11) point to them.
+
+Parts marked **To verify** depend on how receivers behave and are confirmed or corrected by the
+first test against a real receiver (see [Verification on hardware](#verification-on-hardware)).
+
+## Overview
+
+```text
+                   mDNS (_airplay._tcp, _snapcast._tcp)
+                                 │
+                                 ▼
+                         ┌───────────────┐   one shared JSON-RPC connection
+                         │ DeviceManager │◄──────────────────────────────── snapserver :1705
+                         └───────┬───────┘   (status, metadata, mute, idle)
+                     spawn/stop  │
+             ┌───────────────────┼───────────────────┐
+             ▼                   ▼                   ▼
+      ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
+      │ DeviceWorker│     │ DeviceWorker│ ... │ DeviceWorker│   one per receiver
+      └──────┬──────┘     └─────────────┘     └─────────────┘
+             │
+             ├─ Snapcast client ◄──────────────────────────────── snapserver :1704
+             │    audio chunks with timestamps, server clock, volume, latency
+             ├─ Scheduler: chunk timestamp → play time on the AirPlay clock
+             ├─ Encoder: resample to 44.1 kHz, encode ALAC, packetize RTP
+             └─ AirPlay session ─────────────────────────────────► receiver
+                  RTSP control (TCP), audio and control (UDP),
+                  timing server (UDP, the receiver asks us)
+```
+
+The bridge is a single binary. Tasks run on a tokio runtime. A worker owns everything that
+belongs to one receiver, so that a failure stays with that receiver (R-25).
+
+## Libraries
+
+| Purpose | Crate | License |
+| --- | --- | --- |
+| AirPlay sender: pairing, encrypted control channel, realtime audio, timing, metadata | `cidermill-airplay` | GPL-3.0-or-later |
+| Snapcast audio client and server clock | `snapcast-client` | GPL-3.0-only |
+| mDNS browsing | `mdns-sd` | MIT OR Apache-2.0 |
+| Resampling | `rubato` | MIT |
+| Runtime, CLI, logging, errors | `tokio`, `clap`, `tracing`, `anyhow` | MIT OR Apache-2.0 |
+
+`cidermill-airplay` is sans-io: it consumes and produces bytes and opens no sockets. snapplay
+provides the tokio transport around it. Its blocking `std::net` wrappers are not used.
+
+The Snapcast control client (JSON-RPC over TCP) is copied from snapcast-heos and extended.
+
+All dependencies are pinned with `=` versions, and `Cargo.lock` is committed.
+
+## Device lifecycle
+
+### Discovery (R-1, R-5, R-6, R-7)
+
+The DeviceManager browses `_airplay._tcp` with `mdns-sd`. From each announcement it reads:
+
+- the instance name (shown as the client name in Snapcast),
+- the `deviceid` TXT record (stable identifier, used for R-3),
+- the addresses and port,
+- the feature and status flags (`features`, `flags`/`sf`) and `pw`.
+
+A receiver is skipped, with one log line naming it and the reason, if its flags say that it
+requires a PIN, a password or HomeKit access control, or if it doesn't support audio. The exact
+flag bits are taken from the AirPlay library where it exposes them. **To verify:** the Denon's
+flags allow transient pairing.
+
+`SNAPPLAY_INCLUDE` and `SNAPPLAY_EXCLUDE` take comma-separated AirPlay names. If `INCLUDE` is
+set, only those receivers are used. `EXCLUDE` is applied afterwards.
+
+A receiver whose announcement is withdrawn, or that has not been seen for 5 minutes, is removed:
+its worker stops, its session ends and its Snapcast client disconnects. Snapserver keeps the
+client's settings, so a receiver that returns gets them back.
+
+Receivers are identified by `deviceid`, not by name or address. A renamed receiver keeps its
+client. An address change updates the worker without a restart.
+
+### Snapcast client per receiver (R-2, R-3, R-4)
+
+Each worker runs one `snapcast-client` instance with:
+
+- `host_id` = the receiver's `deviceid`, so the snapserver client ID stays the same across
+  restarts (R-3),
+- `client_name` = the AirPlay name.
+
+Before the worker connects, the DeviceManager looks the client ID up in `Server.GetStatus`. If
+the snapserver does not know the client, the worker treats it as new: as soon as the client
+appears on the server, the DeviceManager sets it to muted with `Client.SetVolume`, and the worker
+starts no session until it has seen the client muted (R-4). This closes the window in which a new
+client would briefly play.
+
+### Snapserver discovery (R-8, R-9)
+
+If `SNAPPLAY_SNAPSERVER_HOST` is not set, the bridge browses `_snapcast._tcp` (audio) and
+`_snapcast-jsonrpc._tcp` (control) and uses the first server found. If several servers are found,
+it logs them and uses the first, sorted by name, so that the choice is stable. Without a server
+it keeps looking and logs a hint to set the host.
+
+## Worker state machine
+
+```text
+             ┌──────────────── mute, idle timeout, error, shutdown ────────────────┐
+             ▼                                                                     │
+  ┌────────────────┐  audio and unmuted  ┌────────────┐  RECORD ok  ┌─────────┐    │
+  │      Idle      │ ──────────────────► │  Starting  │ ──────────► │ Playing │ ───┘
+  └────────────────┘                     └────────────┘             └─────────┘
+      ▲        ▲                               │ error                   │ receiver taken over
+      │        └──── retry with backoff ───────┘                         ▼
+      │                                                             ┌───────────┐
+      └────────────── unmute, or stream goes idle → playing ────────┤ Preempted │
+                                                                    └───────────┘
+```
+
+- **Idle:** the Snapcast client is connected and receives audio, but there is no AirPlay
+  session. Audio is discarded. The receiver can go to standby (R-16).
+- **Starting:** connect, transient pair-setup and pair-verify, SETUP of the audio stream, prefill,
+  RECORD. Errors go back to Idle and retry after 1 s, doubling up to 60 s (R-24).
+- **Playing:** audio, metadata and volume are sent.
+- **Preempted:** the receiver ended the session because another sender took over. The worker does
+  not reconnect until the user starts playback from Snapcast again: an unmute, or the stream going
+  from idle to playing (R-20). **To verify:** how the Denon signals a takeover.
+
+Transitions to Idle send TEARDOWN and close the connection.
+
+Triggers:
+
+| Event | Source | Effect |
+| --- | --- | --- |
+| Client muted | Snapcast server settings / `Client.OnVolumeChanged` | to Idle immediately (R-17) |
+| Client unmuted | as above | Idle or Preempted → Starting, if audio is flowing |
+| Stream idle | `Stream.OnUpdate` with status `idle` | starts the idle timer |
+| Digital silence | every sample of every chunk exactly 0 | starts the idle timer |
+| No audio chunks | no chunk for the idle timeout | to Idle |
+| Idle timer expires | `SNAPPLAY_IDLE_TIMEOUT`, default 30 s, 0 = off | to Idle (R-18) |
+| Audio returns | stream `playing`, or a non-silent chunk | Idle → Starting (R-19) |
+| Group changes stream | `Group.OnStreamChanged` | metadata and idle state follow the new stream |
+
+Silence is only counted when all samples are exactly zero. Quiet passages and fades never are.
+
+## Timing and synchronization
+
+### Clocks (R-11)
+
+Every Snapcast audio chunk carries a timestamp `ts` in server time. A regular snapclient plays it
+at `ts + B`, where `B` is the snapserver buffer (`buffer_ms` in the server settings), minus the
+client's latency setting.
+
+`snapcast-client` estimates the offset between local time and server time
+(`SnapClient::time_provider`). snapplay runs the AirPlay timing server for each session (NTP mode)
+and answers the receiver's timing requests with the **Snapcast server time**. The receiver locks
+its playback clock to this clock, so the receiver corrects drift itself. Without the AirPlay clock
+this would not be possible.
+
+### Scheduling
+
+AirPlay realtime audio is sent ahead of time. Sync packets on the control channel tell the
+receiver which RTP timestamp is to be played at which clock time. The send-ahead `L` must be at
+least what the receiver needs to buffer. AirPlay senders typically use about 2 s. **To verify:**
+the minimum the Denon accepts, and whether it reports a latency.
+
+For each chunk:
+
+```text
+play_time = ts + B − client_latency          (same as a regular snapclient, R-14)
+send_time = play_time − L
+```
+
+Samples are converted to RTP time at 44.1 kHz from the first sample of the session. Sync packets
+map RTP time to `play_time` and are sent once per second, as AirPlay senders do.
+
+If `send_time` lies in the past when a chunk arrives, because `B` is too small for `L`, the bridge
+logs once per session that the buffer must be at least `L + 200 ms` (R-12). It then plays as soon
+as possible, shifted by a constant offset, so that the sound stays continuous.
+
+With `SNAPPLAY_SYNC=false` (R-13), `play_time = arrival time + L`, independent of the Snapcast
+timestamps. The receiver still follows the bridge's clock, so there is no drift between the
+bridge and the receiver.
+
+`client_latency` is the Snapcast client's latency setting from the server settings, so it can be
+changed in any Snapcast UI.
+
+### Audio path (R-15)
+
+1. `snapcast-client` delivers interleaved `f32` frames with their timestamp.
+2. If the stream is not 44.1 kHz, the worker resamples it to 44.1 kHz stereo with `rubato`.
+   Resampler latency is subtracted from `play_time`. Mono is duplicated to stereo. More than two
+   channels are not supported and are logged.
+3. Frames are cut into packets of 352 frames, converted to 16-bit, encoded as ALAC (LPCM if the
+   receiver does not accept ALAC) and encrypted by the AirPlay library.
+4. Packets are sent at their `send_time`. Gaps in the Snapcast timestamps (dropped chunks) are
+   filled with silence of the same length, so that RTP time and server time stay aligned.
+
+**To verify:** which formats the Denon accepts for realtime audio.
+
+## Metadata (R-21, R-22)
+
+The shared control connection follows the stream properties of every group's stream
+(`Stream.OnProperties`): `title`, `artist` (list, joined with ", "), `album` and `artUrl`.
+
+While a session is playing, changes are sent as now-playing metadata in the running session,
+without restarting audio. Without a title, the receiver shows the stream name. Album art is
+fetched from `artUrl` (http/https only, at most 1 MiB, 5 s timeout) and sent if the receiver
+accepts artwork. **To verify:** what the Denon displays.
+
+## Volume (R-23)
+
+The Snapcast volume of the client (0–100 %) is mapped to the AirPlay volume (−30 to 0 dB),
+linear in dB. 0 % is sent as AirPlay mute (−144). Mute itself ends the session instead (R-17).
+Volume sync can be turned off with `SNAPPLAY_SYNC_VOLUME=false`.
+
+## Configuration (R-31, R-33)
+
+Every option is a command-line flag and an environment variable.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SNAPPLAY_SNAPSERVER_HOST` | discovered | Snapserver address |
+| `SNAPPLAY_SNAPSERVER_PORT` | `1704` | Snapserver audio port |
+| `SNAPPLAY_SNAPSERVER_CONTROL_PORT` | `1705` | Snapserver JSON-RPC port |
+| `SNAPPLAY_INCLUDE` | all | Comma-separated AirPlay names to use |
+| `SNAPPLAY_EXCLUDE` | none | Comma-separated AirPlay names to skip |
+| `SNAPPLAY_SYNC` | `true` | Play in sync with the other Snapcast clients |
+| `SNAPPLAY_IDLE_TIMEOUT` | `30` | Seconds of idle stream or silence before a session ends, 0 = never |
+| `SNAPPLAY_SYNC_VOLUME` | `true` | Apply the Snapcast volume to the receiver |
+| `SNAPPLAY_LOG` | `info` | Log filter in `tracing` syntax |
+
+Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`.
+
+## Networking (R-30)
+
+The documented deployment uses host networking: mDNS multicast does not reach a container on a
+bridge network, and receivers connect back to the bridge for timing.
+
+| Traffic | Direction | Port |
+| --- | --- | --- |
+| mDNS | multicast | 5353/udp |
+| Snapcast audio and control | out | 1704/tcp, 1705/tcp |
+| RTSP control | out | receiver's AirPlay port (usually 7000/tcp) |
+| Audio, control | out (+ replies) | ephemeral udp |
+| Timing requests from the receiver | in | ephemeral udp, one per session |
+| Event channel from the receiver | in | ephemeral tcp, one per session |
+
+All ports the bridge listens on are ephemeral, so above 1024. PTP timing (ports 319 and 320) is
+not used.
+
+## Container image (R-27, R-28, R-29)
+
+- Multi-stage build. The runtime is `gcr.io/distroless/cc-debian13` (or `static` if the binary is
+  fully static), pinned by digest. Renovate updates the digests.
+- User `65532:65532`, no shell, no package manager, no setuid files.
+- Runs with `--read-only --cap-drop ALL --security-opt no-new-privileges` and needs no volume
+  and no writable directory.
+- Built for `linux/amd64` and `linux/arm64` in GitHub Actions and pushed to
+  `ghcr.io/holzhaus/snapplay` with an SBOM and provenance attestation. CI runs the image once
+  with all restrictions before pushing.
+- No `HEALTHCHECK` needs a shell. If one is added, it is a subcommand of the binary.
+
+## Continuous integration
+
+GitHub Actions:
+
+- `rust.yml`: `cargo fmt --check`, `cargo clippy --locked --workspace --all-features
+  --all-targets -- -D warnings`, `cargo test --locked`.
+- `prek.yml`: `prek run --all-files`.
+- `docker.yml`: build, restricted test run, push on `main` and tags.
+
+Actions are pinned by commit SHA and checked by zizmor. Renovate updates them.
+
+## Testing (R-34, R-35)
+
+- Unit tests for the scheduler (timestamp mapping, buffer too small, latency setting, gaps),
+  silence and idle detection, volume mapping, TXT record parsing, include/exclude.
+- The worker state machine runs against traits for the Snapcast side and the AirPlay side, with
+  fakes, under tokio's paused clock.
+- Integration tests run `cidermill-airplay`'s receiver on loopback as a fake AirPlay receiver,
+  and check pairing, the timeline position of the received audio, metadata, volume and teardown.
+- A fake snapserver (TCP, binary protocol and JSON-RPC) covers new-client muting, mute and idle
+  events.
+- No test talks to devices on the network.
+
+## Verification on hardware
+
+These are checked on the Denon AVR-X2800H, each time only with the owner's approval for that
+session:
+
+1. Transient pairing works, and the flags give enough information to skip receivers that need
+   more.
+2. Accepted realtime formats (ALAC, LPCM) and the minimum send-ahead `L`.
+3. Metadata and album art on the front display and in the HEOS app.
+4. What the receiver does after TEARDOWN: standby, previous input or staying on AirPlay.
+5. How a takeover by another sender shows up.
+6. Synchronization against a regular snapclient, measured with a microphone, at start and after
+   an hour.
+
+## Open points
+
+- Whether `cidermill-airplay` exposes everything needed for timing in NTP mode with an external
+  clock source (the Snapcast server time). If not, this is added upstream.
+- Whether volume sync should be on by default: Snapcast's default of 100 % would set the receiver
+  to its maximum AirPlay volume when a client is unmuted for the first time.
