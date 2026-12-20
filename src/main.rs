@@ -14,6 +14,51 @@
 
 //! Play a Snapcast stream on AirPlay 2 receivers.
 
-fn main() {
-    println!("Hello, world!");
+use clap::Parser;
+use snapplay::config::Config;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let config = Config::parse();
+    tracing_subscriber::fmt()
+        .with_env_filter(config.log_filter())
+        .init();
+
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Starting snapplay");
+    tracing::debug!(?config, "Configuration");
+
+    wait_for_signal().await;
+    tracing::info!("Shutting down");
+    Ok(())
+}
+
+/// Wait for SIGINT or, on Unix, SIGTERM.
+async fn wait_for_signal() {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!("Failed to wait for Ctrl-C: {err}");
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(err) => {
+                tracing::error!("Failed to wait for SIGTERM: {err}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
 }

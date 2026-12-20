@@ -1,0 +1,278 @@
+// Copyright (c) 2026 Jan Holthuis <jan.holthuis@rub.de>
+//
+// This program is free software: you can redistribute it and/or modify it under the terms of the
+// GNU General Public License as published by the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+// without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
+// the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with this program. If
+// not, see <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0
+
+//! Command-line and environment configuration.
+
+use std::time::Duration;
+
+use clap::Parser;
+use clap::builder::BoolishValueParser;
+use tracing_subscriber::EnvFilter;
+
+/// Default Snapcast stream port.
+pub const DEFAULT_SNAPSERVER_PORT: u16 = 1704;
+
+/// Default Snapcast JSON-RPC control port.
+pub const DEFAULT_CONTROL_PORT: u16 = 1705;
+
+/// Prefix of all environment variables.
+#[cfg(test)]
+const ENV_PREFIX: &str = "SNAPPLAY_";
+
+/// Play a Snapcast stream on AirPlay 2 receivers, in sync with the other Snapcast clients.
+///
+/// Every option can also be set through the environment variable shown in its help text. All of
+/// them start with `SNAPPLAY_`.
+#[derive(Debug, Clone, Parser)]
+#[command(version, about)]
+pub struct Config {
+    /// Hostname or IP address of the Snapcast server. Discovered with mDNS if not set.
+    #[arg(long, env = "SNAPPLAY_SNAPSERVER_HOST")]
+    pub snapserver_host: Option<String>,
+
+    /// Stream port of the Snapcast server.
+    #[arg(long, env = "SNAPPLAY_SNAPSERVER_PORT", default_value_t = DEFAULT_SNAPSERVER_PORT)]
+    pub snapserver_port: u16,
+
+    /// Port of the JSON-RPC control interface of the Snapcast server.
+    #[arg(
+        long,
+        env = "SNAPPLAY_SNAPSERVER_CONTROL_PORT",
+        default_value_t = DEFAULT_CONTROL_PORT
+    )]
+    pub snapserver_control_port: u16,
+
+    /// Comma-separated AirPlay names of the receivers to use. All receivers if not set.
+    #[arg(
+        long,
+        env = "SNAPPLAY_INCLUDE",
+        value_delimiter = ',',
+        value_parser = parse_name,
+        value_name = "NAMES"
+    )]
+    pub include: Vec<String>,
+
+    /// Comma-separated AirPlay names of receivers to skip. Applied after `--include`.
+    #[arg(
+        long,
+        env = "SNAPPLAY_EXCLUDE",
+        value_delimiter = ',',
+        value_parser = parse_name,
+        value_name = "NAMES"
+    )]
+    pub exclude: Vec<String>,
+
+    /// Play in sync with the other Snapcast clients.
+    ///
+    /// This needs a Snapcast server buffer of about 1.5 s or more. With `false`, receivers play as
+    /// soon as possible, behind the other clients.
+    #[arg(
+        long,
+        env = "SNAPPLAY_SYNC",
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        value_parser = BoolishValueParser::new(),
+        value_name = "BOOL"
+    )]
+    pub sync: bool,
+
+    /// Seconds of an idle or silent stream after which the session with a receiver ends.
+    ///
+    /// 0 keeps the session until the client is muted.
+    #[arg(
+        long,
+        env = "SNAPPLAY_IDLE_TIMEOUT",
+        default_value_t = 30,
+        value_name = "SECONDS"
+    )]
+    pub idle_timeout: u64,
+
+    /// Apply the Snapcast volume to the receiver.
+    #[arg(
+        long,
+        env = "SNAPPLAY_SYNC_VOLUME",
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        value_parser = BoolishValueParser::new(),
+        value_name = "BOOL"
+    )]
+    pub sync_volume: bool,
+
+    /// Receiver volume in percent that a Snapcast volume of 100% is mapped to.
+    ///
+    /// Snapcast volumes are scaled to the range from 0 to this value, so that a receiver can never
+    /// be turned up further. A new client starts at 100%, so set this to a safe level.
+    #[arg(
+        long,
+        env = "SNAPPLAY_SYNC_VOLUME_MAX",
+        default_value_t = 100,
+        value_parser = clap::value_parser!(u16).range(1..=100)
+    )]
+    pub sync_volume_max: u16,
+
+    /// Log filter, for example `info` or `snapplay=debug,info`.
+    #[arg(
+        long,
+        env = "SNAPPLAY_LOG",
+        default_value = "info",
+        value_parser = parse_log_filter,
+        value_name = "FILTER"
+    )]
+    pub log: String,
+}
+
+impl Config {
+    /// How long a stream may be idle or silent before the session ends, or `None` for never.
+    #[must_use]
+    pub fn idle_timeout(&self) -> Option<Duration> {
+        (self.idle_timeout > 0).then(|| Duration::from_secs(self.idle_timeout))
+    }
+
+    /// Whether the receiver with the AirPlay name `name` is to be used.
+    #[must_use]
+    pub fn is_receiver_used(&self, name: &str) -> bool {
+        (self.include.is_empty() || self.include.iter().any(|n| n == name))
+            && !self.exclude.iter().any(|n| n == name)
+    }
+
+    /// The log filter.
+    #[must_use]
+    pub fn log_filter(&self) -> EnvFilter {
+        // Validated by `parse_log_filter` when the options are parsed.
+        EnvFilter::new(&self.log)
+    }
+}
+
+/// A receiver name from a comma-separated list, without surrounding whitespace.
+fn parse_name(value: &str) -> Result<String, String> {
+    let name = value.trim();
+    if name.is_empty() {
+        return Err("empty receiver name".to_owned());
+    }
+    Ok(name.to_owned())
+}
+
+/// A valid `tracing` filter directive.
+fn parse_log_filter(value: &str) -> Result<String, String> {
+    EnvFilter::try_new(value)
+        .map(|_| value.to_owned())
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Config, clap::Error> {
+        Config::try_parse_from(std::iter::once("snapplay").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn verify_cli() {
+        use clap::CommandFactory;
+        Config::command().debug_assert();
+    }
+
+    /// Kubernetes sets `<SERVICE>_PORT`, `<SERVICE>_PORT_*` and `<SERVICE>_SERVICE_*` for every
+    /// service in the namespace, and a service named `snapplay` must not configure the bridge.
+    #[test]
+    fn environment_variables_are_prefixed() {
+        use clap::CommandFactory;
+        let command = Config::command();
+        let variables: Vec<_> = command
+            .get_arguments()
+            .filter_map(|arg| arg.get_env()?.to_str())
+            .collect();
+        assert!(!variables.is_empty());
+        for variable in variables {
+            let option = variable
+                .strip_prefix(ENV_PREFIX)
+                .unwrap_or_else(|| panic!("{variable} lacks the prefix {ENV_PREFIX}"));
+            assert!(
+                option != "PORT" && !option.starts_with("PORT_") && !option.starts_with("SERVICE_"),
+                "{variable} clashes with a Kubernetes service variable"
+            );
+        }
+    }
+
+    #[test]
+    fn runs_without_any_option() {
+        let config = parse(&[]).expect("no option is required");
+        assert!(config.snapserver_host.is_none());
+        assert_eq!(config.snapserver_port, DEFAULT_SNAPSERVER_PORT);
+        assert_eq!(config.snapserver_control_port, DEFAULT_CONTROL_PORT);
+        assert!(config.include.is_empty());
+        assert!(config.exclude.is_empty());
+        assert!(config.sync);
+        assert_eq!(config.idle_timeout(), Some(Duration::from_secs(30)));
+        assert!(config.sync_volume);
+        assert_eq!(config.sync_volume_max, 100);
+        assert_eq!(config.log, "info");
+    }
+
+    #[test]
+    fn booleans_can_be_turned_off() {
+        let config = parse(&["--sync", "false", "--sync-volume", "0"]).unwrap();
+        assert!(!config.sync);
+        assert!(!config.sync_volume);
+        assert!(parse(&["--sync", "maybe"]).is_err());
+    }
+
+    #[test]
+    fn idle_timeout_of_zero_means_never() {
+        assert_eq!(
+            parse(&["--idle-timeout", "0"]).unwrap().idle_timeout(),
+            None
+        );
+        assert_eq!(
+            parse(&["--idle-timeout", "90"]).unwrap().idle_timeout(),
+            Some(Duration::from_secs(90))
+        );
+        assert!(parse(&["--idle-timeout", "-1"]).is_err());
+    }
+
+    #[test]
+    fn sync_volume_max_is_a_percentage() {
+        assert_eq!(
+            parse(&["--sync-volume-max", "40"]).unwrap().sync_volume_max,
+            40
+        );
+        assert!(parse(&["--sync-volume-max", "0"]).is_err());
+        assert!(parse(&["--sync-volume-max", "101"]).is_err());
+    }
+
+    #[test]
+    fn receivers_are_included_and_excluded_by_name() {
+        let config = parse(&["--include", "Living Room, Kitchen ,Office"]).unwrap();
+        assert_eq!(config.include, ["Living Room", "Kitchen", "Office"]);
+        assert!(config.is_receiver_used("Kitchen"));
+        assert!(!config.is_receiver_used("Bedroom"));
+
+        let config = parse(&["--include", "Kitchen,Office", "--exclude", "Office"]).unwrap();
+        assert!(config.is_receiver_used("Kitchen"));
+        assert!(!config.is_receiver_used("Office"));
+
+        let config = parse(&["--exclude", "Office"]).unwrap();
+        assert!(config.is_receiver_used("Bedroom"));
+        assert!(!config.is_receiver_used("Office"));
+
+        assert!(parse(&["--include", "Kitchen,,Office"]).is_err());
+    }
+
+    #[test]
+    fn log_filter_is_validated() {
+        assert!(parse(&["--log", "snapplay=debug,info"]).is_ok());
+        assert!(parse(&["--log", "snapplay=loud"]).is_err());
+    }
+}
