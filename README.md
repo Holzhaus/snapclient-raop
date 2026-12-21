@@ -5,25 +5,185 @@ the other Snapcast clients.
 
 snapplay finds AirPlay 2 receivers on the network and registers each of them as a Snapcast client.
 In Snapcast, a receiver can then be grouped, assigned a stream, muted and given a volume like any
-other client. The receiver plays in sync with the other clients and shows the current track.
+other client.
 
 > [!WARNING]
-> This project is at the very beginning and does not play audio yet. What it is going to do is
-> described in [REQUIREMENTS.md](REQUIREMENTS.md), and how in
-> [SPECIFICATION.md](SPECIFICATION.md).
+> snapplay is new and has only been tested with one receiver. Expect rough edges, and please
+> report problems.
 
-## Planned features
+## Features
 
-- Receivers are discovered automatically; no configuration is needed.
-- Playback is in sync with the other Snapcast clients, without drift.
-- Title, artist and album are shown on the receiver.
-- A receiver is only used while it plays: muting its Snapcast client, or a stream that stays idle
-  or silent, ends the session.
+- Receivers are discovered automatically, and so is the snapserver if it announces itself. No
+  configuration is needed.
+- Each receiver keeps its Snapcast client across restarts, so its group, stream, volume and
+  latency settings are kept. A receiver that Snapcast has not seen before starts muted.
+- Playback is in sync with the other Snapcast clients, without drift. The client's latency
+  setting in Snapcast corrects a receiver that plays early or late.
+- Title, artist, album and album art are shown on the receiver.
+- A receiver is only used while it plays. Muting its Snapcast client ends the session at once; a
+  stream that stays idle or silent ends it after 30 seconds. It starts again when audio returns.
+- If someone else starts AirPlay on a receiver, snapplay gives way until playback is started again
+  from Snapcast.
 - The Snapcast volume controls the receiver, up to a configurable maximum.
 - A hardened container image for `linux/amd64` and `linux/arm64`.
 
+## Supported receivers
+
 Only receivers that accept a connection without a PIN, password or HomeKit pairing are supported.
-The only receiver tested so far is a Denon AVR-X2800H.
+Others, such as an Apple TV or a HomePod restricted to the household, are skipped, and the log
+says which ones and why.
+
+Tested receivers:
+
+| Receiver | Firmware | Notes |
+| --- | --- | --- |
+| Denon AVR-X2800H | p20.3.139.175 | Takes about 13 s to play from standby. Stays on after a session. |
+
+If you have tried another receiver, please open an issue or a pull request to add it here.
+
+## Requirements
+
+- A Linux host on the same network as the receivers, with Docker.
+
+- A snapserver reachable from that host.
+
+- For synchronous playback, a snapserver buffer of **at least 1500 ms**. AirPlay receivers need
+  more time to buffer than a regular snapclient. Set it in the `[stream]` section of
+  `snapserver.conf` and restart snapserver:
+
+  ```ini
+  [stream]
+  buffer = 1500
+  ```
+
+  With a smaller buffer, snapplay logs the size it needs and plays as close to sync as it can.
+  If you cannot change the buffer, set `SNAPPLAY_SYNC=false` instead (see
+  [Configuration](#configuration)).
+
+## Deployment
+
+snapplay must use **host networking**. It finds receivers and the snapserver with mDNS, which does
+not reach a container on a bridge network, and the receivers connect back to it during a session.
+It only listens on ephemeral ports above 1024, so no port has to be published and it needs no
+privileges.
+
+The image is `ghcr.io/holzhaus/snapplay`. Until the first release, use the `main` tag, which is
+built from the latest commit on the main branch.
+
+### Docker Compose
+
+Create a `compose.yaml`:
+
+```yaml
+services:
+  snapplay:
+    image: ghcr.io/holzhaus/snapplay:main
+    container_name: snapplay
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # A new receiver starts at a Snapcast volume of 100 %. Keep this low until you know how
+      # loud your receivers get.
+      SNAPPLAY_SYNC_VOLUME_MAX: "50"
+      # Only needed if the snapserver does not announce itself with mDNS:
+      # SNAPPLAY_SNAPSERVER_HOST: "192.168.1.10"
+```
+
+Start it and follow the log:
+
+```sh
+docker compose up -d
+docker compose logs -f snapplay
+```
+
+If snapserver also runs in a container on the same host, it can go in the same `compose.yaml`.
+Give it host networking too, so that its mDNS announcement reaches snapplay and the snapclients.
+
+### Docker
+
+```sh
+docker run -d --name snapplay \
+  --restart unless-stopped \
+  --network host \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -e SNAPPLAY_SYNC_VOLUME_MAX=50 \
+  ghcr.io/holzhaus/snapplay:main
+```
+
+### First steps
+
+1. Start snapplay and check the log. Each receiver it finds appears as a new client in Snapcast,
+   named after the receiver's AirPlay name.
+2. New receivers start muted, so nothing plays until you choose to. Unmute a receiver's client in
+   a Snapcast app, such as Snapweb, and it starts playing the stream of its group.
+3. If a receiver plays early or late compared to your other clients, change the latency of its
+   client in Snapcast.
+
+### Updating
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+snapplay stops cleanly on `SIGTERM` and ends all sessions, so `docker stop` and
+`docker compose down` leave no receiver busy.
+
+## Configuration
+
+snapplay needs no configuration. Every option can be set as an environment variable or as a
+command-line option; `docker run --rm ghcr.io/holzhaus/snapplay:main --help` lists them all.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SNAPPLAY_SNAPSERVER_HOST` | discovered | Hostname or IP address of the snapserver |
+| `SNAPPLAY_SNAPSERVER_PORT` | `1704` | Stream port of the snapserver |
+| `SNAPPLAY_SNAPSERVER_CONTROL_PORT` | `1705` | JSON-RPC control port of the snapserver |
+| `SNAPPLAY_INCLUDE` | all | Comma-separated AirPlay names of the receivers to use |
+| `SNAPPLAY_EXCLUDE` | none | Comma-separated AirPlay names of receivers to skip |
+| `SNAPPLAY_SYNC` | `true` | Play in sync with the other Snapcast clients |
+| `SNAPPLAY_IDLE_TIMEOUT` | `30` | Seconds of idle or silent stream before a session ends, `0` = never |
+| `SNAPPLAY_SYNC_VOLUME` | `true` | Apply the Snapcast volume to the receiver |
+| `SNAPPLAY_SYNC_VOLUME_MAX` | `100` | Receiver volume in percent that a Snapcast volume of 100 % maps to |
+| `SNAPPLAY_LOG` | `info` | Log filter, for example `debug` or `snapplay=debug,info` |
+
+Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`.
+
+Notes:
+
+- **Receiver names** in `SNAPPLAY_INCLUDE` and `SNAPPLAY_EXCLUDE` must match the AirPlay name
+  exactly, including case, for example `SNAPPLAY_INCLUDE=Living Room,Kitchen`. The exclude list
+  is applied after the include list.
+- **Volume:** a Snapcast volume of 0–100 % is scaled to 0–`SNAPPLAY_SYNC_VOLUME_MAX` % of the
+  receiver's volume. Because a new client starts at 100 %, the first unmute of a new receiver sets
+  it to this maximum. Start with a low value such as 50 and raise it if needed. With
+  `SNAPPLAY_SYNC_VOLUME=false`, snapplay never changes the receiver's volume.
+- **Idle timeout:** some receivers take several seconds to wake from standby, and the start of
+  the audio is lost while they do. Do not set the timeout so short that short pauses keep waking
+  the receiver.
+- **Without sync** (`SNAPPLAY_SYNC=false`), receivers play as soon as possible, behind the other
+  clients. Use this if you only play to AirPlay receivers, or cannot raise the snapserver buffer.
+
+## Troubleshooting
+
+- **No receivers are found:** check that the container uses host networking and that mDNS
+  (UDP port 5353) is not blocked between the host and the receivers. A receiver that needs a PIN,
+  a password or HomeKit access is skipped; the log says so.
+- **snapplay does not find the snapserver:** set `SNAPPLAY_SNAPSERVER_HOST`.
+- **A receiver plays out of sync:** check the log for a warning about the snapserver buffer, then
+  adjust the client's latency in Snapcast.
+- **A receiver disappeared from Snapcast:** a receiver that leaves the network is removed after
+  five minutes, and added again when it comes back, with the same settings.
+- **More detail:** set `SNAPPLAY_LOG=snapplay=debug,info`.
+
+## How it works
+
+What snapplay must do is described in [REQUIREMENTS.md](REQUIREMENTS.md), and how it does it in
+[SPECIFICATION.md](SPECIFICATION.md).
 
 ## Contributing
 
