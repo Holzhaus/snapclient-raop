@@ -167,6 +167,10 @@ Notes:
   the receiver.
 - **Without sync** (`SNAPPLAY_SYNC=false`), receivers play as soon as possible, behind the other
   clients. Use this if you only play to AirPlay receivers, or cannot raise the snapserver buffer.
+- **Album art** is only fetched over plain HTTP. snapserver serves the art of its streams over its
+  own HTTP server (port 1780) and builds the URLs from its `url_prefix` setting in the `[http]`
+  section, so that URL must be `http://` and reachable from snapplay. Art at an `https://` URL is
+  skipped; title, artist and album are still shown.
 
 ## Troubleshooting
 
@@ -178,6 +182,9 @@ Notes:
   adjust the client's latency in Snapcast.
 - **A receiver disappeared from Snapcast:** a receiver that leaves the network is removed after
   five minutes, and added again when it comes back, with the same settings.
+- **No album art on the receiver:** with `SNAPPLAY_LOG=snapplay=debug,info`, the log names the
+  art URL and why it was skipped. Check that it starts with `http://` and that snapplay can reach
+  it; see the note on album art under [Configuration](#configuration).
 - **More detail:** set `SNAPPLAY_LOG=snapplay=debug,info`.
 
 ## How it works
