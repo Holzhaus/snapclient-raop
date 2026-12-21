@@ -19,7 +19,7 @@
 //! mutes and unmutes it.
 //!
 //! ```text
-//! SNAPPLAY_TEST_SNAPSERVER=127.0.0.1:1704:1705 cargo test --test worker -- --ignored
+//! SNAPCLIENT_RAOP_TEST_SNAPSERVER=127.0.0.1:1704:1705 cargo test --test worker -- --ignored
 //! ```
 //!
 //! The fake server's audio only reaches the receiver once the worker's clock is synchronized
@@ -32,10 +32,10 @@ use std::time::Duration;
 use common::fake_receiver::{Event, FakeReceiver};
 use common::fake_snapserver::{Audio, FakeSnapserver};
 use serde_json::json;
-use snapplay::discovery::Receiver;
-use snapplay::metadata::{self, ByClient};
-use snapplay::schedule::LateAudio;
-use snapplay::snapcast::{self, ClientSettings, ClientSetup};
+use snapclient_raop::discovery::Receiver;
+use snapclient_raop::metadata::{self, ByClient};
+use snapclient_raop::schedule::LateAudio;
+use snapclient_raop::snapcast::{self, ClientSettings, ClientSetup};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
@@ -91,7 +91,8 @@ fn tone_cycles(events: &[Event]) -> Option<usize> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a Snapcast server that is not in use, see the module documentation"]
 async fn audio_plays_on_the_receiver_while_unmuted() {
-    let server = std::env::var("SNAPPLAY_TEST_SNAPSERVER").expect("SNAPPLAY_TEST_SNAPSERVER");
+    let server =
+        std::env::var("SNAPCLIENT_RAOP_TEST_SNAPSERVER").expect("SNAPCLIENT_RAOP_TEST_SNAPSERVER");
     let mut parts = server.split(':');
     let host = parts.next().unwrap().to_owned();
     let port: u16 = parts.next().unwrap().parse().unwrap();

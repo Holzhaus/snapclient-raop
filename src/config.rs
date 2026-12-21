@@ -30,27 +30,27 @@ pub const DEFAULT_CONTROL_PORT: u16 = 1705;
 
 /// Prefix of all environment variables.
 #[cfg(test)]
-const ENV_PREFIX: &str = "SNAPPLAY_";
+const ENV_PREFIX: &str = "SNAPCLIENT_RAOP_";
 
 /// Play a Snapcast stream on AirPlay 2 receivers, in sync with the other Snapcast clients.
 ///
 /// Every option can also be set through the environment variable shown in its help text. All of
-/// them start with `SNAPPLAY_`.
+/// them start with `SNAPCLIENT_RAOP_`.
 #[derive(Debug, Clone, Parser)]
 #[command(version, about)]
 pub struct Config {
     /// Hostname or IP address of the Snapcast server. Discovered with mDNS if not set.
-    #[arg(long, env = "SNAPPLAY_SNAPSERVER_HOST")]
+    #[arg(long, env = "SNAPCLIENT_RAOP_SNAPSERVER_HOST")]
     pub snapserver_host: Option<String>,
 
     /// Stream port of the Snapcast server.
-    #[arg(long, env = "SNAPPLAY_SNAPSERVER_PORT", default_value_t = DEFAULT_SNAPSERVER_PORT)]
+    #[arg(long, env = "SNAPCLIENT_RAOP_SNAPSERVER_PORT", default_value_t = DEFAULT_SNAPSERVER_PORT)]
     pub snapserver_port: u16,
 
     /// Port of the JSON-RPC control interface of the Snapcast server.
     #[arg(
         long,
-        env = "SNAPPLAY_SNAPSERVER_CONTROL_PORT",
+        env = "SNAPCLIENT_RAOP_SNAPSERVER_CONTROL_PORT",
         default_value_t = DEFAULT_CONTROL_PORT
     )]
     pub snapserver_control_port: u16,
@@ -58,7 +58,7 @@ pub struct Config {
     /// Comma-separated AirPlay names of the receivers to use. All receivers if not set.
     #[arg(
         long,
-        env = "SNAPPLAY_INCLUDE",
+        env = "SNAPCLIENT_RAOP_INCLUDE",
         value_delimiter = ',',
         value_parser = parse_name,
         value_name = "NAMES"
@@ -68,7 +68,7 @@ pub struct Config {
     /// Comma-separated AirPlay names of receivers to skip. Applied after `--include`.
     #[arg(
         long,
-        env = "SNAPPLAY_EXCLUDE",
+        env = "SNAPCLIENT_RAOP_EXCLUDE",
         value_delimiter = ',',
         value_parser = parse_name,
         value_name = "NAMES"
@@ -81,7 +81,7 @@ pub struct Config {
     /// soon as possible, behind the other clients.
     #[arg(
         long,
-        env = "SNAPPLAY_SYNC",
+        env = "SNAPCLIENT_RAOP_SYNC",
         default_value_t = true,
         action = clap::ArgAction::Set,
         value_parser = BoolishValueParser::new(),
@@ -98,7 +98,7 @@ pub struct Config {
     /// too late for a second, as with a buffer too small, is also played late with `skip`.
     #[arg(
         long,
-        env = "SNAPPLAY_LATE_AUDIO",
+        env = "SNAPCLIENT_RAOP_LATE_AUDIO",
         value_enum,
         default_value_t = LateAudio::Skip,
         value_name = "MODE"
@@ -110,7 +110,7 @@ pub struct Config {
     /// 0 keeps the session until the client is muted.
     #[arg(
         long,
-        env = "SNAPPLAY_IDLE_TIMEOUT",
+        env = "SNAPCLIENT_RAOP_IDLE_TIMEOUT",
         default_value_t = 30,
         value_name = "SECONDS"
     )]
@@ -119,7 +119,7 @@ pub struct Config {
     /// Apply the Snapcast volume to the receiver.
     #[arg(
         long,
-        env = "SNAPPLAY_SYNC_VOLUME",
+        env = "SNAPCLIENT_RAOP_SYNC_VOLUME",
         default_value_t = true,
         action = clap::ArgAction::Set,
         value_parser = BoolishValueParser::new(),
@@ -133,16 +133,16 @@ pub struct Config {
     /// be turned up further. A new client starts at 100%, so set this to a safe level.
     #[arg(
         long,
-        env = "SNAPPLAY_SYNC_VOLUME_MAX",
+        env = "SNAPCLIENT_RAOP_SYNC_VOLUME_MAX",
         default_value_t = 100,
         value_parser = clap::value_parser!(u16).range(1..=100)
     )]
     pub sync_volume_max: u16,
 
-    /// Log filter, for example `info` or `snapplay=debug,info`.
+    /// Log filter, for example `info` or `snapclient_raop=debug,info`.
     #[arg(
         long,
-        env = "SNAPPLAY_LOG",
+        env = "SNAPCLIENT_RAOP_LOG",
         default_value = "info",
         value_parser = parse_log_filter,
         value_name = "FILTER"
@@ -192,7 +192,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
-        Config::try_parse_from(std::iter::once("snapplay").chain(args.iter().copied()))
+        Config::try_parse_from(std::iter::once("snapclient-raop").chain(args.iter().copied()))
     }
 
     #[test]
@@ -202,7 +202,7 @@ mod tests {
     }
 
     /// Kubernetes sets `<SERVICE>_PORT`, `<SERVICE>_PORT_*` and `<SERVICE>_SERVICE_*` for every
-    /// service in the namespace, and a service named `snapplay` must not configure the bridge.
+    /// service in the namespace, and a service named `snapclient-raop` must not configure the bridge.
     #[test]
     fn environment_variables_are_prefixed() {
         use clap::CommandFactory;
@@ -302,7 +302,7 @@ mod tests {
         assert!(config.is_receiver_used("Bedroom"));
         assert!(!config.is_receiver_used("Office"));
 
-        // An empty variable, as docker compose sets it for `SNAPPLAY_INCLUDE=`, includes all.
+        // An empty variable, as docker compose sets it for `SNAPCLIENT_RAOP_INCLUDE=`, includes all.
         let config = parse(&["--include", "", "--exclude", ""]).unwrap();
         assert!(config.is_receiver_used("Bedroom"));
         let config = parse(&["--include", "Kitchen,,Office"]).unwrap();
@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn log_filter_is_validated() {
-        assert!(parse(&["--log", "snapplay=debug,info"]).is_ok());
-        assert!(parse(&["--log", "snapplay=loud"]).is_err());
+        assert!(parse(&["--log", "snapclient_raop=debug,info"]).is_ok());
+        assert!(parse(&["--log", "snapclient_raop=loud"]).is_err());
     }
 }

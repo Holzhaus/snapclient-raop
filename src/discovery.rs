@@ -33,7 +33,7 @@ pub const SERVICE_TYPE: &str = "_airplay._tcp.local.";
 /// How long a receiver whose announcement was withdrawn or expired is kept, in case it returns.
 pub const REMOVAL_GRACE: Duration = Duration::from_secs(5 * 60);
 
-/// An AirPlay receiver that snapplay can play on.
+/// An AirPlay receiver that snapclient-raop can play on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Receiver {
     /// The `deviceid` from the announcement, upper case. Stable across restarts and renames.
@@ -82,7 +82,7 @@ impl fmt::Display for Unsupported {
 ///
 /// # Errors
 ///
-/// The receiver cannot be used by snapplay, and why.
+/// The receiver cannot be used by snapclient-raop, and why.
 pub fn parse<'a>(
     name: &str,
     addresses: impl IntoIterator<Item = IpAddr>,
@@ -370,7 +370,7 @@ pub async fn find_snapserver() -> anyhow::Result<Snapserver> {
                 }
             } => break Ok(found.values().next().cloned()),
             _ = hint.tick() => tracing::warn!(
-                "No Snapcast server found yet; set SNAPPLAY_SNAPSERVER_HOST if it does not \
+                "No Snapcast server found yet; set SNAPCLIENT_RAOP_SNAPSERVER_HOST if it does not \
                  announce itself with mDNS"
             ),
             event = browser.recv_async() => match event {
@@ -400,7 +400,7 @@ pub async fn find_snapserver() -> anyhow::Result<Snapserver> {
         let names: Vec<&str> = found.keys().map(String::as_str).collect();
         tracing::warn!(
             ?names,
-            "Several Snapcast servers found; set SNAPPLAY_SNAPSERVER_HOST to choose one"
+            "Several Snapcast servers found; set SNAPCLIENT_RAOP_SNAPSERVER_HOST to choose one"
         );
     }
     chosen.ok_or_else(|| anyhow::anyhow!("no Snapcast server found"))

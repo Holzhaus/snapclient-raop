@@ -24,10 +24,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cidermill_airplay::dmap::{ArtworkFormat, NowPlaying};
 use snapcast_client::connection::now_usec;
-use snapplay::airplay::{self, Control, End, ServerClock, Status, Target};
-use snapplay::artwork::Artwork;
-use snapplay::audio::{FRAMES_PER_PACKET, SAMPLE_RATE};
-use snapplay::schedule::LEAD_USEC;
+use snapclient_raop::airplay::{self, Control, End, ServerClock, Status, Target};
+use snapclient_raop::artwork::Artwork;
+use snapclient_raop::audio::{FRAMES_PER_PACKET, SAMPLE_RATE};
+use snapclient_raop::schedule::LEAD_USEC;
 
 const WAIT: Duration = Duration::from_secs(10);
 

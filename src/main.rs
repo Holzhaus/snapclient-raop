@@ -15,10 +15,10 @@
 //! Play a Snapcast stream on AirPlay 2 receivers.
 
 use clap::Parser;
-use snapplay::config::Config;
-use snapplay::discovery;
-use snapplay::manager::{ControlLookup, Manager, SnapcastWorkers};
-use snapplay::metadata::{self, ByClient};
+use snapclient_raop::config::Config;
+use snapclient_raop::discovery;
+use snapclient_raop::manager::{ControlLookup, Manager, SnapcastWorkers};
+use snapclient_raop::metadata::{self, ByClient};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -32,7 +32,10 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(config.log_filter())
         .init();
 
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Starting snapplay");
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        "Starting snapclient-raop"
+    );
     tracing::debug!(?config, "Configuration");
 
     let shutdown = CancellationToken::new();

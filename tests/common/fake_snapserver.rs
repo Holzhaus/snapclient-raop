@@ -15,7 +15,7 @@
 //! A fake Snapcast server on loopback with one stream and one client.
 //!
 //! It speaks the binary stream protocol (hello, server settings, time sync, a PCM codec header
-//! and wire chunks) and the JSON-RPC control interface, as far as snapplay uses them: the status,
+//! and wire chunks) and the JSON-RPC control interface, as far as snapclient-raop uses them: the status,
 //! volume and name of the client, and notifications about the client and the stream. Its stream
 //! plays a 1 kHz tone, digital silence or nothing, as a test chooses, and it records every
 //! control request.

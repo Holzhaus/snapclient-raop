@@ -1085,7 +1085,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "snapplay"
+name = "snapclient-raop"
 version = "0.1.0"
 dependencies = [
  "anyhow",

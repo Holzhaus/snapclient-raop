@@ -32,16 +32,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
     target="$(cat /target)" \
     && cargo auditable build --release --locked --target "$target" \
-    && cp "target/$target/release/snapplay" /snapplay
+    && cp "target/$target/release/snapclient-raop" /snapclient-raop
 
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
-COPY --from=builder /snapplay /usr/local/bin/snapplay
+COPY --from=builder /snapclient-raop /usr/local/bin/snapclient-raop
 
 # Fail the build instead of production if the binary cannot run on this base.
-RUN ["/usr/local/bin/snapplay", "--version"]
+RUN ["/usr/local/bin/snapclient-raop", "--version"]
 
 # The bridge only listens on ephemeral ports, which receivers learn from it, and runs with host
 # networking, so no port is exposed.
 USER 65532:65532
-ENTRYPOINT ["/usr/local/bin/snapplay"]
+ENTRYPOINT ["/usr/local/bin/snapclient-raop"]

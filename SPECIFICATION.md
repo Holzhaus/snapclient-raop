@@ -1,7 +1,7 @@
 # Specification
 
-This document describes how snapplay meets the [requirements](REQUIREMENTS.md). References such
-as (R-11) point to them.
+This document describes how snapclient-raop meets the [requirements](REQUIREMENTS.md). References
+such as (R-11) point to them.
 
 Parts marked **To verify** depend on how receivers behave and still have to be checked on a real
 receiver. Parts marked **Measured** were checked on the Denon AVR-X2800H in the spike of
@@ -45,7 +45,7 @@ belongs to one receiver, so that a failure stays with that receiver (R-25).
 | Resampling | `rubato` | MIT |
 | Runtime, CLI, logging, errors | `tokio`, `clap`, `tracing`, `anyhow` | MIT OR Apache-2.0 |
 
-`cidermill-airplay` is sans-io: it consumes and produces bytes and opens no sockets. snapplay
+`cidermill-airplay` is sans-io: it consumes and produces bytes and opens no sockets. snapclient-raop
 provides the tokio transport around it. Its blocking `std::net` wrappers are not used.
 
 The Snapcast control client (JSON-RPC over TCP) is copied from snapcast-heos and extended.
@@ -68,8 +68,8 @@ requires a PIN, a password or HomeKit access control, or if it doesn't support a
 flag bits are taken from the AirPlay library where it exposes them. **Measured:** the Denon
 announces `flags=0x4` and `acl=0` and no `pw`, and accepts transient pairing (about 0.4 s).
 
-`SNAPPLAY_INCLUDE` and `SNAPPLAY_EXCLUDE` take comma-separated AirPlay names. If `INCLUDE` is
-set, only those receivers are used. `EXCLUDE` is applied afterwards.
+`SNAPCLIENT_RAOP_INCLUDE` and `SNAPCLIENT_RAOP_EXCLUDE` take comma-separated AirPlay names. If
+`INCLUDE` is set, only those receivers are used. `EXCLUDE` is applied afterwards.
 
 A receiver whose announcement is withdrawn or expires is removed if no announcement for it returns
 within 5 minutes: its worker stops, its session ends and its Snapcast client disconnects. A
@@ -108,11 +108,11 @@ name change and a stale report read as an unmute.
 
 ### Snapserver discovery (R-8, R-9)
 
-If `SNAPPLAY_SNAPSERVER_HOST` is not set, the bridge browses `_snapcast._tcp` for the audio port
-and uses `SNAPPLAY_SNAPSERVER_CONTROL_PORT` on the same address for control; snapserver does not
-announce `_snapcast-jsonrpc._tcp` by default. It collects announcements for 3 s after the first
-one. If several servers are found, it logs them and uses the first, sorted by name, so that the
-choice is stable. Without a server it keeps looking and logs a hint to set the host every 30 s.
+If `SNAPCLIENT_RAOP_SNAPSERVER_HOST` is not set, the bridge browses `_snapcast._tcp` for the audio
+port and uses `SNAPCLIENT_RAOP_SNAPSERVER_CONTROL_PORT` on the same address for control; snapserver
+does not announce `_snapcast-jsonrpc._tcp` by default. It collects announcements for 3 s after the
+first one. If several servers are found, it logs them and uses the first, sorted by name, so that
+the choice is stable. Without a server it keeps looking and logs a hint to set the host every 30 s.
 The server is chosen once at startup.
 
 ## Worker state machine
@@ -152,7 +152,7 @@ Triggers:
 | Stream idle | `Stream.OnUpdate` with status `idle` | starts the idle timer |
 | Digital silence | every sample of every chunk exactly 0 | starts the idle timer |
 | No audio chunks | no chunk for the idle timeout | to Idle |
-| Idle timer expires | `SNAPPLAY_IDLE_TIMEOUT`, default 30 s, 0 = off | to Idle (R-18) |
+| Idle timer expires | `SNAPCLIENT_RAOP_IDLE_TIMEOUT`, default 30 s, 0 = off | to Idle (R-18) |
 | Audio returns | stream `playing`, or a non-silent chunk | Idle → Starting (R-19) |
 | Group changes stream | `Group.OnStreamChanged` | metadata and idle state follow the new stream |
 
@@ -164,8 +164,8 @@ stream going from `idle` to `playing`. Silence and an idle stream are not audio 
 session: an unmute while the stream is silent starts it with the first non-silent chunk. When
 the timer expires, a session ends and a pending retry is cancelled; a Preempted worker stays
 Preempted, but the next audio counts as playback started from Snapcast again (R-20). With
-`SNAPPLAY_IDLE_TIMEOUT=0` there is no timer, every chunk counts as audio, and a Preempted worker
-only plays again after an unmute.
+`SNAPCLIENT_RAOP_IDLE_TIMEOUT=0` there is no timer, every chunk counts as audio, and a Preempted
+worker only plays again after an unmute.
 
 ## Timing and synchronization
 
@@ -196,7 +196,7 @@ the sync packets declare.
 **Measured:** the Denon reports no latency in its SETUP reply. Audio plays at the declared
 latency + 0.28 s (the 0.25 s plus about 30 ms of output delay), constant to ±2 ms within a session
 and to about ±30 ms across sessions (the limit of the measurement). With a declared latency of 0,
-playback was unreliable. snapplay therefore declares `L` = 1 s; the receiver-specific rest is
+playback was unreliable. snapclient-raop therefore declares `L` = 1 s; the receiver-specific rest is
 corrected with the client's latency setting (R-14).
 
 For each chunk:
@@ -207,9 +207,9 @@ send_time = play_time − L − 0.25 s
 ```
 
 The session keeps the audio by `play_time`. A sync packet names the RTP time of the next packet
-as playing, minus the declared latency, at the NTP time given with it; snapplay gives the time that
-packet is due, not the current time, or the receiver would place all audio early by up to a packet
-(**measured** on loopback: 4.6 ms). A packet due at local time `t` is therefore heard at
+as playing, minus the declared latency, at the NTP time given with it; snapclient-raop gives the
+time that packet is due, not the current time, or the receiver would place all audio early by up to
+a packet (**measured** on loopback: 4.6 ms). A packet due at local time `t` is therefore heard at
 `t + L + 0.25 s`, and it is filled with the audio whose `play_time` is that, converted to server
 time. The read position follows: within 0.1 ms it is left alone, up to 5 ms it moves by one frame
 per packet (a frame is repeated or skipped), and beyond that it jumps. Audio missing at its time
@@ -220,7 +220,7 @@ plays as silence. Sync packets are sent once per second, as AirPlay senders do.
 
 If `send_time` lies in the past when a chunk arrives, the chunk is late (R-12). That happens for
 two reasons: `B` is too small for `L`, and then every chunk is late, or a stall in the network
-holds chunks up for a moment. `SNAPPLAY_LATE_AUDIO` chooses what the bridge does:
+holds chunks up for a moment. `SNAPCLIENT_RAOP_LATE_AUDIO` chooses what the bridge does:
 
 - `skip` (default): the chunk keeps its `play_time`. The timeline plays the part of it that is
   still in time and silence for the rest, so a stall is a short dropout and the receiver stays in
@@ -249,9 +249,9 @@ house music; the log showed three skips of chunks up to 5 ms late, and no dropou
 With `adjust-tempo`, a stall shifted the Denon by 283 ms, with 284 ms of silence in the timeline
 at that moment, and it had caught up 151 s later.
 
-With `SNAPPLAY_SYNC=false` (R-13), the offset from `ts` to `play_time` is fixed when a session's
-audio begins, so that the first audio is heard `L + 0.25 s + 200 ms` after it arrived, and the
-audio stays continuous from there, independent of the snapserver buffer.
+With `SNAPCLIENT_RAOP_SYNC=false` (R-13), the offset from `ts` to `play_time` is fixed when a
+session's audio begins, so that the first audio is heard `L + 0.25 s + 200 ms` after it arrived, and
+the audio stays continuous from there, independent of the snapserver buffer.
 
 `client_latency` is the Snapcast client's latency setting from the server settings, so it can be
 changed in any Snapcast UI.
@@ -275,11 +275,11 @@ was not tried.
 
 A control connection of its own follows the status (`idle` or not, for the idle timer) and the
 stream properties of every stream (`Server.GetStatus` on connect, then `Stream.OnProperties` and
-`Stream.OnUpdate`): `title`, `artist` (list, joined with ", "), `album` and `artUrl`. It also follows which group plays which
-stream (`Group.OnStreamChanged`, `Server.OnUpdate`); for notifications that do not say enough,
-such as a client that connects, it asks for the whole status again. Each client gets the
-metadata of its group's stream. The connection is retried with backoff (1 s, doubling up to
-60 s).
+`Stream.OnUpdate`): `title`, `artist` (list, joined with ", "), `album` and `artUrl`. It also
+follows which group plays which stream (`Group.OnStreamChanged`, `Server.OnUpdate`); for
+notifications that do not say enough, such as a client that connects, it asks for the whole status
+again. Each client gets the metadata of its group's stream. The connection is retried with backoff
+(1 s, doubling up to 60 s).
 
 While a session is playing, changes are sent as now-playing metadata in the running session,
 without restarting audio. A session that starts sends what is playing with its first audio
@@ -300,16 +300,16 @@ Metadata is sent as `SET_PARAMETER` with `Content-Type: application/x-dmap-tagge
 **Measured:** the Denon answers 400 without the header and 200 with it; title, artist and album
 (including non-ASCII text) then appear in the HEOS now-playing data, and a change applies within
 about 2 s without interrupting audio. `cidermill-airplay`'s `push_now_playing` sends no
-`RTP-Info`, so snapplay builds this request itself until the library supports it (proposed
+`RTP-Info`, so snapclient-raop builds this request itself until the library supports it (proposed
 upstream). A refused request is logged once per session as a warning and does not end the
 session. **Measured:** the Denon's front display only shows "AirPlay"; the metadata shows in the
 HEOS app. **To verify:** album art.
 
 ## Volume (R-23)
 
-Volume sync is on by default and can be turned off with `SNAPPLAY_SYNC_VOLUME=false`.
+Volume sync is on by default and can be turned off with `SNAPCLIENT_RAOP_SYNC_VOLUME=false`.
 
-The Snapcast volume of the client (0–100 %) is first scaled to 0–`SNAPPLAY_SYNC_VOLUME_MAX` %
+The Snapcast volume of the client (0–100 %) is first scaled to 0–`SNAPCLIENT_RAOP_SYNC_VOLUME_MAX` %
 (default 100, range 1–100), as in snapcast-heos. The result is mapped to the AirPlay volume
 (−30 to 0 dB), linear in dB. 0 % is sent as AirPlay mute (−144). Mute itself ends the session
 instead (R-17).
@@ -318,8 +318,8 @@ instead (R-17).
 dB (−25 dB gave HEOS volume 20, −22 dB gave 32).
 
 A new client starts at Snapcast's default of 100 %, so the first unmute sets the receiver to
-`SNAPPLAY_SYNC_VOLUME_MAX`. The README recommends a safe value. The volume is sent right after
-SETUP, before the first audio packet, so that the receiver never plays at its previous volume.
+`SNAPCLIENT_RAOP_SYNC_VOLUME_MAX`. The README recommends a safe value. The volume is sent right
+after SETUP, before the first audio packet, so that the receiver never plays at its previous volume.
 
 ## Configuration (R-31, R-33)
 
@@ -327,17 +327,17 @@ Every option is a command-line flag and an environment variable.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SNAPPLAY_SNAPSERVER_HOST` | discovered | Snapserver address |
-| `SNAPPLAY_SNAPSERVER_PORT` | `1704` | Snapserver audio port |
-| `SNAPPLAY_SNAPSERVER_CONTROL_PORT` | `1705` | Snapserver JSON-RPC port |
-| `SNAPPLAY_INCLUDE` | all | Comma-separated AirPlay names to use |
-| `SNAPPLAY_EXCLUDE` | none | Comma-separated AirPlay names to skip |
-| `SNAPPLAY_SYNC` | `true` | Play in sync with the other Snapcast clients |
-| `SNAPPLAY_LATE_AUDIO` | `skip` | Audio that arrives too late: `skip` it, `ignore` that it is late, or `adjust-tempo` to catch up |
-| `SNAPPLAY_IDLE_TIMEOUT` | `30` | Seconds of idle stream or silence before a session ends, 0 = never |
-| `SNAPPLAY_SYNC_VOLUME` | `true` | Apply the Snapcast volume to the receiver |
-| `SNAPPLAY_SYNC_VOLUME_MAX` | `100` | Receiver volume in percent that a Snapcast volume of 100 % is mapped to |
-| `SNAPPLAY_LOG` | `info` | Log filter in `tracing` syntax |
+| `SNAPCLIENT_RAOP_SNAPSERVER_HOST` | discovered | Snapserver address |
+| `SNAPCLIENT_RAOP_SNAPSERVER_PORT` | `1704` | Snapserver audio port |
+| `SNAPCLIENT_RAOP_SNAPSERVER_CONTROL_PORT` | `1705` | Snapserver JSON-RPC port |
+| `SNAPCLIENT_RAOP_INCLUDE` | all | Comma-separated AirPlay names to use |
+| `SNAPCLIENT_RAOP_EXCLUDE` | none | Comma-separated AirPlay names to skip |
+| `SNAPCLIENT_RAOP_SYNC` | `true` | Play in sync with the other Snapcast clients |
+| `SNAPCLIENT_RAOP_LATE_AUDIO` | `skip` | Audio that arrives too late: `skip` it, `ignore` that it is late, or `adjust-tempo` to catch up |
+| `SNAPCLIENT_RAOP_IDLE_TIMEOUT` | `30` | Seconds of idle stream or silence before a session ends, 0 = never |
+| `SNAPCLIENT_RAOP_SYNC_VOLUME` | `true` | Apply the Snapcast volume to the receiver |
+| `SNAPCLIENT_RAOP_SYNC_VOLUME_MAX` | `100` | Receiver volume in percent that a Snapcast volume of 100 % is mapped to |
+| `SNAPCLIENT_RAOP_LOG` | `info` | Log filter in `tracing` syntax |
 
 Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`.
 
@@ -366,7 +366,7 @@ not used.
 - Runs with `--read-only --cap-drop ALL --security-opt no-new-privileges` and needs no volume
   and no writable directory.
 - Built for `linux/amd64` and `linux/arm64` in GitHub Actions and pushed to
-  `ghcr.io/holzhaus/snapplay` with an SBOM and provenance attestation. CI runs the image once
+  `ghcr.io/holzhaus/snapclient-raop` with an SBOM and provenance attestation. CI runs the image once
   with all restrictions before pushing.
 - No `HEALTHCHECK` needs a shell. If one is added, it is a subcommand of the binary.
 
@@ -415,14 +415,14 @@ owner's approval for that session. Results of the spike of 2026-12-20, made with
 6. Synchronization: the delay is deterministic (see [Scheduling](#scheduling)). Still to do: a
    comparison against a regular snapclient, and a run of an hour for drift.
 
-Results of snapplay itself on 2026-12-21, with snapserver 0.35.0 playing Navidrome's jukebox, a
-buffer of 1000 ms and `SNAPPLAY_SYNC_VOLUME_MAX=20`:
+Results of snapclient-raop itself on 2026-12-21, with snapserver 0.35.0 playing Navidrome's jukebox,
+a buffer of 1000 ms and `SNAPCLIENT_RAOP_SYNC_VOLUME_MAX=20`:
 
 - A session starts about 0.3 s after the stream starts playing, and ends within 50 ms of a mute.
   An unmute while the stream is idle starts none (R-17, R-19).
 - Snapcast volumes of 50 % and 75 % gave HEOS volumes 12 and 18, as mapped (R-23).
 - Title, artist and album reach the HEOS now-playing data, also at a track change, which does not
-  restart the session (R-21). No album art: the stream's `artUrl` was `https`, which snapplay
+  restart the session (R-21). No album art: the stream's `artUrl` was `https`, which snapclient-raop
   does not fetch.
 - 30 s after the stream went idle, the session ended; it started again when audio returned
   (R-18, R-19).
@@ -432,14 +432,14 @@ buffer of 1000 ms and `SNAPPLAY_SYNC_VOLUME_MAX=20`:
   Synchronization against other clients was therefore not compared.
 
 Consequences: the snapserver buffer must be at least about 1.5 s for synchronous playback, and
-`SNAPPLAY_IDLE_TIMEOUT` should not be so short that pauses repeatedly wake the receiver from
+`SNAPCLIENT_RAOP_IDLE_TIMEOUT` should not be so short that pauses repeatedly wake the receiver from
 standby.
 
 ## Open points
 
-- `RTP-Info` support for metadata in `cidermill-airplay`, proposed upstream. snapplay switches to
-  it once released.
-- Whether snapplay should put a Denon back to standby after a session, which would need
+- `RTP-Info` support for metadata in `cidermill-airplay`, proposed upstream. snapclient-raop
+  switches to it once released.
+- Whether snapclient-raop should put a Denon back to standby after a session, which would need
   Denon-specific commands outside AirPlay.
 
 Resolved: the timing server does not need to answer with the Snapcast server time (see
