@@ -24,7 +24,7 @@ use snapcast_client::{ClientCommand, ClientConfig, ClientEvent, SnapClient};
 
 use crate::airplay::{self, Control, End, ServerClock, SessionHandle, Status, Target};
 use crate::artwork::{self, Artwork};
-use crate::audio::{Converter, TimedPacket};
+use crate::audio::{self, Converter, TimedPacket};
 use crate::control;
 use crate::discovery::Receiver;
 use crate::idle::{self, IdleTimer};
@@ -518,8 +518,13 @@ impl Output {
         };
         let now = (self.clock)();
         for packet in packets {
+            #[allow(clippy::cast_precision_loss)]
+            let duration_usec =
+                (packet.samples.len() / 2) as f64 * 1e6 / f64::from(audio::SAMPLE_RATE);
+            let timing = self.schedule.timing(packet.timestamp, duration_usec, now);
             session.send(Control::Audio {
-                play_time: self.schedule.play_time(packet.timestamp, now),
+                play_time: timing.play_time,
+                pace: timing.pace,
                 samples: packet.samples,
             });
         }

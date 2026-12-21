@@ -228,7 +228,14 @@ holds chunks up for a moment. `SNAPPLAY_LATE_AUDIO` chooses what the bridge does
   chunks keep arriving late for 1 s of audio, `B` is too small, and the bridge does as with
   `ignore`.
 - `ignore`: everything from that chunk on plays later by as much as needed plus 200 ms of
-  headroom, so that the sound stays continuous, until the session ends.
+  headroom, until the session ends. The receiver plays silence for as long as the shift, a longer
+  dropout than with `skip`.
+- `adjust-tempo`: like `ignore`, but while chunks arrive with more than 100 ms of headroom, each
+  one plays 0.2 % shorter (`pace` 0.998), and the next one starts that much earlier, until the
+  shift is gone. The timeline reads such a chunk faster, interpolating linearly between frames,
+  so the tempo and pitch rise by 0.2 % (3.5 cents) without clicks. A shift of 325 ms takes
+  about 160 s to catch up. With a buffer too small, it catches up only as far as leaves 100 ms
+  of headroom.
 
 When it plays later, the bridge logs once per session that the buffer must be at least
 `L + 0.25 s + 200 ms`, so 1.45 s with the default `L`, plus the client's latency setting.
@@ -239,6 +246,8 @@ arrived 5–70 ms after their timestamp, but every one or two minutes a stall he
 audibly behind the other clients for the rest of the session.
 With `skip`, the Denon stayed in sync with a snapclient for 6½ minutes of
 house music; the log showed three skips of chunks up to 5 ms late, and no dropout was heard.
+With `adjust-tempo`, a stall shifted the Denon by 283 ms, with 284 ms of silence in the timeline
+at that moment, and it had caught up 151 s later.
 
 With `SNAPPLAY_SYNC=false` (R-13), the offset from `ts` to `play_time` is fixed when a session's
 audio begins, so that the first audio is heard `L + 0.25 s + 200 ms` after it arrived, and the
@@ -324,7 +333,7 @@ Every option is a command-line flag and an environment variable.
 | `SNAPPLAY_INCLUDE` | all | Comma-separated AirPlay names to use |
 | `SNAPPLAY_EXCLUDE` | none | Comma-separated AirPlay names to skip |
 | `SNAPPLAY_SYNC` | `true` | Play in sync with the other Snapcast clients |
-| `SNAPPLAY_LATE_AUDIO` | `skip` | Audio that arrives too late: `skip` it, or `ignore` that it is late and play it late |
+| `SNAPPLAY_LATE_AUDIO` | `skip` | Audio that arrives too late: `skip` it, `ignore` that it is late, or `adjust-tempo` to catch up |
 | `SNAPPLAY_IDLE_TIMEOUT` | `30` | Seconds of idle stream or silence before a session ends, 0 = never |
 | `SNAPPLAY_SYNC_VOLUME` | `true` | Apply the Snapcast volume to the receiver |
 | `SNAPPLAY_SYNC_VOLUME_MAX` | `100` | Receiver volume in percent that a Snapcast volume of 100 % is mapped to |

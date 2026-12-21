@@ -146,7 +146,7 @@ command-line option; `docker run --rm ghcr.io/holzhaus/snapplay:main --help` lis
 | `SNAPPLAY_INCLUDE` | all | Comma-separated AirPlay names of the receivers to use |
 | `SNAPPLAY_EXCLUDE` | none | Comma-separated AirPlay names of receivers to skip |
 | `SNAPPLAY_SYNC` | `true` | Play in sync with the other Snapcast clients |
-| `SNAPPLAY_LATE_AUDIO` | `skip` | What to do with audio that arrives too late: `skip` or `ignore` |
+| `SNAPPLAY_LATE_AUDIO` | `skip` | What to do with audio that arrives too late: `skip`, `ignore` or `adjust-tempo` |
 | `SNAPPLAY_IDLE_TIMEOUT` | `30` | Seconds of idle or silent stream before a session ends, `0` = never |
 | `SNAPPLAY_SYNC_VOLUME` | `true` | Apply the Snapcast volume to the receiver |
 | `SNAPPLAY_SYNC_VOLUME_MAX` | `100` | Receiver volume in percent that a Snapcast volume of 100 % maps to |
@@ -168,9 +168,12 @@ Notes:
   the receiver.
 - **Late audio:** a stall in the network, common on Wi-Fi, can hold audio up for longer than
   the snapserver buffer leaves. With `SNAPPLAY_LATE_AUDIO=skip`, that audio is left out: a short
-  dropout, after which the receiver is still in sync. With `ignore`, it is played late, and the
-  receiver stays behind the other clients until its session ends. Audio that keeps arriving too
-  late, because the buffer is too small, is played late either way.
+  dropout, after which the receiver is still in sync. With `ignore`, it is played late: the
+  receiver pauses for as long as it falls behind, the lateness plus 200 ms of headroom, and stays
+  behind the other clients until its session ends. With `adjust-tempo`, it pauses the same way,
+  then plays 0.2 % faster until it is back in sync: about 2.5 minutes for a pause of 300 ms. The
+  change in pitch is too small to hear. `skip` gives the shortest dropouts. Audio that keeps
+  arriving too late, because the buffer is too small, is played late in every mode.
 - **Without sync** (`SNAPPLAY_SYNC=false`), receivers play as soon as possible, behind the other
   clients. Use this if you only play to AirPlay receivers, or cannot raise the snapserver buffer.
 - **Album art** is only fetched over plain HTTP. snapserver serves the art of its streams over its
