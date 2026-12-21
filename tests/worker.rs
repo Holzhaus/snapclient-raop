@@ -34,6 +34,7 @@ use common::fake_snapserver::{Audio, FakeSnapserver};
 use serde_json::json;
 use snapplay::discovery::Receiver;
 use snapplay::metadata::{self, ByClient};
+use snapplay::schedule::LateAudio;
 use snapplay::snapcast::{self, ClientSettings, ClientSetup};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -113,6 +114,7 @@ async fn audio_plays_on_the_receiver_while_unmuted() {
         sync_volume: true,
         sync_volume_max: 50,
         sync: true,
+        late_audio: LateAudio::Skip,
         idle_timeout: Some(Duration::from_secs(30)),
     };
     let (_updates, updates_rx) = watch::channel(receiver.clone());
@@ -226,6 +228,7 @@ impl Bridge {
             sync_volume: true,
             sync_volume_max: 50,
             sync: true,
+            late_audio: LateAudio::Skip,
             idle_timeout: options.idle_timeout,
         };
         let (updates, updates_rx) = watch::channel(receiver);

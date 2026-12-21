@@ -56,7 +56,8 @@ Out of scope for now:
   sync during long sessions (no drift).
 - **R-12** If the snapserver's buffer is too small for synchronous playback on a receiver, the
   bridge must log a warning that names the buffer size needed, and play as close to sync as
-  possible.
+  possible. Audio held up by a short stall in the network must not put the receiver out of sync
+  for the rest of the session; the user must be able to have it played late instead.
 - **R-13** The user must be able to turn synchronous playback off. The receiver then plays with
   as little delay as possible, behind the other clients.
 - **R-14** The Snapcast client's latency setting must shift playback on that receiver, so that

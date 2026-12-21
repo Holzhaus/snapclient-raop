@@ -218,10 +218,27 @@ plays as silence. Sync packets are sent once per second, as AirPlay senders do.
 **Measured** against `cidermill-airplay`'s receiver on loopback: a marked frame is heard within
 ±0.02 ms of its `play_time`.
 
-If `send_time` lies in the past when a chunk arrives, because `B` is too small for `L`, the bridge
-logs once per session that the buffer must be at least `L + 0.25 s + 200 ms`, so 1.45 s with the
-default `L`, plus the client's latency setting (R-12). It then plays as soon as possible, shifted by a constant offset, so that the
-sound stays continuous.
+If `send_time` lies in the past when a chunk arrives, the chunk is late (R-12). That happens for
+two reasons: `B` is too small for `L`, and then every chunk is late, or a stall in the network
+holds chunks up for a moment. `SNAPPLAY_LATE_AUDIO` chooses what the bridge does:
+
+- `skip` (default): the chunk keeps its `play_time`. The timeline plays the part of it that is
+  still in time and silence for the rest, so a stall is a short dropout and the receiver stays in
+  sync. When the chunks arrive in time again, the bridge logs how late the latest one was. If
+  chunks keep arriving late for 1 s of audio, `B` is too small, and the bridge does as with
+  `ignore`.
+- `ignore`: everything from that chunk on plays later by as much as needed plus 200 ms of
+  headroom, so that the sound stays continuous, until the session ends.
+
+When it plays later, the bridge logs once per session that the buffer must be at least
+`L + 0.25 s + 200 ms`, so 1.45 s with the default `L`, plus the client's latency setting.
+
+**Measured** on 2026-12-21 over Wi-Fi with power saving on, with a buffer of 1500 ms: chunks
+arrived 5–70 ms after their timestamp, but every one or two minutes a stall held them up to
+375–470 ms, so beyond the 250 ms the buffer leaves. With `ignore`, each such stall put the Denon
+audibly behind the other clients for the rest of the session.
+With `skip`, the Denon stayed in sync with a snapclient for 6½ minutes of
+house music; the log showed three skips of chunks up to 5 ms late, and no dropout was heard.
 
 With `SNAPPLAY_SYNC=false` (R-13), the offset from `ts` to `play_time` is fixed when a session's
 audio begins, so that the first audio is heard `L + 0.25 s + 200 ms` after it arrived, and the
@@ -307,6 +324,7 @@ Every option is a command-line flag and an environment variable.
 | `SNAPPLAY_INCLUDE` | all | Comma-separated AirPlay names to use |
 | `SNAPPLAY_EXCLUDE` | none | Comma-separated AirPlay names to skip |
 | `SNAPPLAY_SYNC` | `true` | Play in sync with the other Snapcast clients |
+| `SNAPPLAY_LATE_AUDIO` | `skip` | Audio that arrives too late: `skip` it, or `ignore` that it is late and play it late |
 | `SNAPPLAY_IDLE_TIMEOUT` | `30` | Seconds of idle stream or silence before a session ends, 0 = never |
 | `SNAPPLAY_SYNC_VOLUME` | `true` | Apply the Snapcast volume to the receiver |
 | `SNAPPLAY_SYNC_VOLUME_MAX` | `100` | Receiver volume in percent that a Snapcast volume of 100 % is mapped to |

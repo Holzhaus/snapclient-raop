@@ -27,6 +27,7 @@ use tracing::Instrument;
 use crate::control;
 use crate::discovery::{Event, Receiver};
 use crate::metadata::ByClient;
+use crate::schedule::LateAudio;
 use crate::snapcast::{self, ClientSettings, ClientSetup};
 
 /// Delays between attempts to ask the Snapcast server which clients it knows.
@@ -256,6 +257,8 @@ pub struct SnapcastWorkers {
     pub sync_volume_max: u16,
     /// Whether receivers play in sync with the other Snapcast clients.
     pub sync: bool,
+    /// What to do with audio that arrives too late.
+    pub late_audio: LateAudio,
     /// How long a stream may be idle or silent before a session ends, or `None` for never.
     pub idle_timeout: Option<Duration>,
     /// What every client's stream is playing.
@@ -273,6 +276,7 @@ impl WorkerFactory for SnapcastWorkers {
             sync_volume: self.sync_volume,
             sync_volume_max: self.sync_volume_max,
             sync: self.sync,
+            late_audio: self.late_audio,
             idle_timeout: self.idle_timeout,
         };
         let span = tracing::info_span!("receiver", name = receiver.name);
