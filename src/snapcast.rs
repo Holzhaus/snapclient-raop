@@ -30,7 +30,7 @@ use crate::discovery::Receiver;
 use crate::idle::{self, IdleTimer};
 use crate::metadata::{ByClient, Metadata, client_key};
 use crate::playback::{Command, Playback};
-use crate::schedule::Schedule;
+use crate::schedule::{LateAudio, Schedule};
 use crate::volume::airplay_db;
 
 /// How long the client may take to stop before it is aborted.
@@ -58,6 +58,8 @@ pub struct ClientSettings {
     pub sync_volume_max: u16,
     /// Whether to play in sync with the other Snapcast clients (R-11, R-13).
     pub sync: bool,
+    /// What to do with audio that arrives too late (R-12).
+    pub late_audio: LateAudio,
     /// How long the stream may be idle or silent before the session ends, or `None` for never
     /// (R-18).
     pub idle_timeout: Option<Duration>,
@@ -213,7 +215,7 @@ pub async fn run(
         session: None,
         playback: Playback::new(),
         volume: None,
-        schedule: Schedule::new(settings.sync),
+        schedule: Schedule::new(settings.sync, settings.late_audio),
         clock,
         metadata: Metadata::default(),
         artwork: None,
@@ -644,6 +646,7 @@ mod tests {
             sync_volume: true,
             sync_volume_max: 100,
             sync: true,
+            late_audio: LateAudio::Skip,
             idle_timeout: None,
         };
         let config = ClientConfig::from(&settings);

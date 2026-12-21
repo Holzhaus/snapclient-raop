@@ -20,6 +20,8 @@ use clap::Parser;
 use clap::builder::BoolishValueParser;
 use tracing_subscriber::EnvFilter;
 
+use crate::schedule::LateAudio;
+
 /// Default Snapcast stream port.
 pub const DEFAULT_SNAPSERVER_PORT: u16 = 1704;
 
@@ -86,6 +88,21 @@ pub struct Config {
         value_name = "BOOL"
     )]
     pub sync: bool,
+
+    /// What to do with audio that arrives too late to play when it is due, as after a stall in
+    /// the network.
+    ///
+    /// `skip` leaves it out, so that the receiver stays in sync after a short dropout. `ignore`
+    /// plays it late, and the rest of the session as late. Audio that keeps arriving too late
+    /// for a second, as with a buffer too small, is also played late with `skip`.
+    #[arg(
+        long,
+        env = "SNAPPLAY_LATE_AUDIO",
+        value_enum,
+        default_value_t = LateAudio::Skip,
+        value_name = "MODE"
+    )]
+    pub late_audio: LateAudio,
 
     /// Seconds of an idle or silent stream after which the session with a receiver ends.
     ///
@@ -214,6 +231,7 @@ mod tests {
         assert!(config.include.is_empty());
         assert!(config.exclude.is_empty());
         assert!(config.sync);
+        assert_eq!(config.late_audio, LateAudio::Skip);
         assert_eq!(config.idle_timeout(), Some(Duration::from_secs(30)));
         assert!(config.sync_volume);
         assert_eq!(config.sync_volume_max, 100);
@@ -226,6 +244,19 @@ mod tests {
         assert!(!config.sync);
         assert!(!config.sync_volume);
         assert!(parse(&["--sync", "maybe"]).is_err());
+    }
+
+    #[test]
+    fn late_audio_takes_a_mode() {
+        assert_eq!(
+            parse(&["--late-audio", "ignore"]).unwrap().late_audio,
+            LateAudio::Ignore
+        );
+        assert_eq!(
+            parse(&["--late-audio", "skip"]).unwrap().late_audio,
+            LateAudio::Skip
+        );
+        assert!(parse(&["--late-audio", "drop"]).is_err());
     }
 
     #[test]

@@ -146,6 +146,7 @@ command-line option; `docker run --rm ghcr.io/holzhaus/snapplay:main --help` lis
 | `SNAPPLAY_INCLUDE` | all | Comma-separated AirPlay names of the receivers to use |
 | `SNAPPLAY_EXCLUDE` | none | Comma-separated AirPlay names of receivers to skip |
 | `SNAPPLAY_SYNC` | `true` | Play in sync with the other Snapcast clients |
+| `SNAPPLAY_LATE_AUDIO` | `skip` | What to do with audio that arrives too late: `skip` or `ignore` |
 | `SNAPPLAY_IDLE_TIMEOUT` | `30` | Seconds of idle or silent stream before a session ends, `0` = never |
 | `SNAPPLAY_SYNC_VOLUME` | `true` | Apply the Snapcast volume to the receiver |
 | `SNAPPLAY_SYNC_VOLUME_MAX` | `100` | Receiver volume in percent that a Snapcast volume of 100 % maps to |
@@ -165,6 +166,11 @@ Notes:
 - **Idle timeout:** some receivers take several seconds to wake from standby, and the start of
   the audio is lost while they do. Do not set the timeout so short that short pauses keep waking
   the receiver.
+- **Late audio:** a stall in the network, common on Wi-Fi, can hold audio up for longer than
+  the snapserver buffer leaves. With `SNAPPLAY_LATE_AUDIO=skip`, that audio is left out: a short
+  dropout, after which the receiver is still in sync. With `ignore`, it is played late, and the
+  receiver stays behind the other clients until its session ends. Audio that keeps arriving too
+  late, because the buffer is too small, is played late either way.
 - **Without sync** (`SNAPPLAY_SYNC=false`), receivers play as soon as possible, behind the other
   clients. Use this if you only play to AirPlay receivers, or cannot raise the snapserver buffer.
 - **Album art** is only fetched over plain HTTP. snapserver serves the art of its streams over its
@@ -179,7 +185,8 @@ Notes:
   a password or HomeKit access is skipped; the log says so.
 - **snapplay does not find the snapserver:** set `SNAPPLAY_SNAPSERVER_HOST`.
 - **A receiver plays out of sync:** check the log for a warning about the snapserver buffer, then
-  adjust the client's latency in Snapcast.
+  adjust the client's latency in Snapcast. Log lines about skipped audio point to stalls in the
+  network: use a wired connection for snapplay if you can, or a larger snapserver buffer.
 - **A receiver disappeared from Snapcast:** a receiver that leaves the network is removed after
   five minutes, and added again when it comes back, with the same settings.
 - **No album art on the receiver:** with `SNAPPLAY_LOG=snapplay=debug,info`, the log names the
