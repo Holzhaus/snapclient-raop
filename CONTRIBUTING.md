@@ -1,11 +1,11 @@
-# Contributing to snapplay
+# Contributing to snapclient-raop
 
 Thanks for your interest in contributing! These guidelines apply to everyone working on this
 repository, human or AI.
 
 ## Project overview
 
-`snapplay` is a Rust service that plays a [Snapcast](https://github.com/badaix/snapcast) stream
+`snapclient-raop` is a Rust service that plays a [Snapcast](https://github.com/badaix/snapcast) stream
 on AirPlay 2 receivers, in sync with the other Snapcast clients. It is licensed under GPL-3.0 and
 is meant to be deployed as a container image.
 

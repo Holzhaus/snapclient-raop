@@ -34,16 +34,16 @@ jobs:
           context: .
           platforms: linux/amd64
           load: true
-          tags: snapplay:test
+          tags: snapclient-raop:test
 
       - name: Run test image under restrictions
         run: |
           set -euo pipefail
           restrictions=(--read-only --cap-drop ALL --security-opt no-new-privileges)
-          docker run --rm "${restrictions[@]}" snapplay:test --version
+          docker run --rm "${restrictions[@]}" snapclient-raop:test --version
           # Neither a Snapcast server nor a receiver is reachable, so the bridge keeps waiting.
           docker run -d --name smoke-test "${restrictions[@]}" \
-            -e SNAPPLAY_SNAPSERVER_HOST=127.0.0.1 snapplay:test
+            -e SNAPCLIENT_RAOP_SNAPSERVER_HOST=127.0.0.1 snapclient-raop:test
           sleep 5
           if [ "$(docker inspect -f '{{.State.Running}}' smoke-test)" != true ]; then
             docker logs smoke-test

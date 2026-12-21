@@ -88,7 +88,7 @@ async fn get(host: &str, port: u16, path: &str) -> anyhow::Result<Vec<u8>> {
     };
     let request = format!(
         "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nAccept: image/jpeg, image/png\r\n\
-         Connection: close\r\nUser-Agent: snapplay\r\n\r\n"
+         Connection: close\r\nUser-Agent: snapclient-raop\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await?;
     let mut response = Vec::new();

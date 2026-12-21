@@ -1,6 +1,6 @@
 # Requirements
 
-This document lists what snapplay must do, from the user's point of view. How it does it is
+This document lists what snapclient-raop must do, from the user's point of view. How it does it is
 described in [SPECIFICATION.md](SPECIFICATION.md).
 
 The keywords **must**, **should** and **may** are used as in
@@ -9,7 +9,7 @@ commits and the specification can refer to it.
 
 ## Purpose
 
-snapplay plays a [Snapcast](https://github.com/badaix/snapcast) stream on AirPlay 2 receivers.
+snapclient-raop plays a [Snapcast](https://github.com/badaix/snapcast) stream on AirPlay 2 receivers.
 Every receiver appears in Snapcast as an ordinary client: it can be grouped, assigned a stream,
 muted and given a volume like any other client, and it plays in sync with the other clients.
 
@@ -95,14 +95,14 @@ Out of scope for now:
 ## Deployment and operation
 
 - **R-27** The bridge must be published as a container image for `linux/amd64` and
-  `linux/arm64` at `ghcr.io/holzhaus/snapplay`.
+  `linux/arm64` at `ghcr.io/holzhaus/snapclient-raop`.
 - **R-28** The image must be hardened: no shell or package manager, a non-root numeric user, no
   capabilities, a read-only root filesystem, and no volume.
 - **R-29** The image must carry an SBOM and build provenance.
 - **R-30** The documented deployment uses host networking. All ports the bridge listens on must
   be above 1024.
 - **R-31** All settings must be available as command-line options and as environment variables
-  with the prefix `SNAPPLAY_`.
+  with the prefix `SNAPCLIENT_RAOP_`.
 - **R-32** The documentation must focus on `docker` and `docker compose`.
 - **R-33** The bridge must log to standard output, with a configurable level.
 
