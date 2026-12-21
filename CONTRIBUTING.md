@@ -12,6 +12,8 @@ is meant to be deployed as a container image.
 - Single binary crate, Rust edition 2024.
 - The toolchain is pinned in `rust-toolchain.toml`; `rustup` picks it up automatically.
 - User-facing documentation (README) focuses on `docker` / `docker compose`.
+- [REQUIREMENTS.md](REQUIREMENTS.md) describes what `snapclient-raop` must do, and
+  [SPECIFICATION.md](SPECIFICATION.md) how it does it.
 
 By contributing, you agree that your contributions are licensed under the GPL-3.0.
 
