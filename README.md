@@ -49,7 +49,8 @@ or a pull request to add it here.
 
 ### Requirements
 
-- A Linux host on the same network as the receivers, with Docker.
+- A Linux host on the same network as the receivers, with Docker (recommended) or a
+  Rust toolchain.
 
 - A snapserver reachable from that host.
 
@@ -66,12 +67,12 @@ or a pull request to add it here.
   can. If you cannot change the buffer, set `SNAPCLIENT_RAOP_SYNC=false` instead (see
   [Configuration](#configuration)).
 
-snapclient-raop must use **host networking**. It finds receivers and the snapserver with mDNS, which
-does not reach a container on a bridge network, and the receivers connect back to it during a
-session. No ports need to be published.
+In a container, snapclient-raop must use **host networking**. It finds receivers and the snapserver
+with mDNS, which does not reach a container on a bridge network, and the receivers connect back to
+it during a session. No ports need to be published.
 
-The image is `ghcr.io/holzhaus/snapclient-raop`. Until the first release, use the `main` tag, which
-is built from the latest commit on the main branch.
+The image is `ghcr.io/holzhaus/snapclient-raop`. The `0.1` tag gets all 0.1.x releases; `main` is
+built from the latest commit and may be unstable.
 
 ### Docker Compose
 
@@ -80,7 +81,7 @@ Create a `compose.yaml`:
 ```yaml
 services:
   snapclient-raop:
-    image: ghcr.io/holzhaus/snapclient-raop:main
+    image: ghcr.io/holzhaus/snapclient-raop:0.1
     container_name: snapclient-raop
     restart: unless-stopped
     network_mode: host
@@ -116,7 +117,17 @@ docker run -d --name snapclient-raop \
   --network host \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   -e SNAPCLIENT_RAOP_SYNC_VOLUME_MAX=50 \
-  ghcr.io/holzhaus/snapclient-raop:main
+  ghcr.io/holzhaus/snapclient-raop:0.1
+```
+
+### Cargo
+
+With a current stable Rust toolchain, snapclient-raop can also be installed from
+[crates.io](https://crates.io/crates/snapclient-raop):
+
+```sh
+cargo install --locked snapclient-raop
+SNAPCLIENT_RAOP_SYNC_VOLUME_MAX=50 snapclient-raop
 ```
 
 ### First steps
@@ -134,10 +145,13 @@ docker run -d --name snapclient-raop \
 docker compose pull && docker compose up -d
 ```
 
+If you installed it with Cargo, run the `cargo install` command again and restart
+snapclient-raop.
+
 ## Configuration
 
 snapclient-raop needs no configuration. Every option can be set as an environment variable or as a
-command-line option; `docker run --rm ghcr.io/holzhaus/snapclient-raop:main --help` lists them all.
+command-line option; `docker run --rm ghcr.io/holzhaus/snapclient-raop:0.1 --help` lists them all.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
