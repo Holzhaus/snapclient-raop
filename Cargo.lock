@@ -1095,6 +1095,7 @@ dependencies = [
  "rubato",
  "serde_json",
  "snapcast-client",
+ "snapcast-proto",
  "tokio",
  "tokio-util",
  "tracing",

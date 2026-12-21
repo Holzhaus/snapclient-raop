@@ -14,3 +14,5 @@
 
 #[allow(dead_code, reason = "every test crate uses a different part of it")]
 pub mod fake_receiver;
+#[allow(dead_code, reason = "every test crate uses a different part of it")]
+pub mod fake_snapserver;

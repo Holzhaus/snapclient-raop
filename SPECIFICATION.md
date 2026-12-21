@@ -357,12 +357,16 @@ Actions are pinned by commit SHA and checked by zizmor. Renovate updates them.
 
 - Unit tests for the scheduler (timestamp mapping, buffer too small, latency setting, gaps),
   silence and idle detection, volume mapping, TXT record parsing, include/exclude.
-- The worker state machine runs against traits for the Snapcast side and the AirPlay side, with
-  fakes, under tokio's paused clock.
+- The worker state machine (`Playback`) and the idle timer have unit tests of their own.
 - Integration tests run `cidermill-airplay`'s receiver on loopback as a fake AirPlay receiver,
   and check pairing, the timeline position of the received audio, metadata, volume and teardown.
-- A fake snapserver (TCP, binary protocol and JSON-RPC) covers new-client muting, mute and idle
-  events.
+- A fake snapserver on loopback speaks the binary protocol (built on `snapcast-proto`) and
+  JSON-RPC, and plays a tone, digital silence or nothing. Worker tests run a receiver's whole
+  worker between it and the fake receiver: new-client muting and naming, unmute and mute, volume,
+  metadata, the idle timeout for silence, an idle stream and missing chunks, a timeout of 0,
+  takeover by another sender, and shutdown. The client needs about 5 s of time sync before
+  audio flows, and the AirPlay side runs on threads, so these tests run in real time, in
+  parallel.
 - No test talks to devices on the network.
 
 ## Verification on hardware
