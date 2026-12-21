@@ -212,4 +212,6 @@ snapclient-raop is an independent project. It is not affiliated with, endorsed o
 Apple Inc. or the Snapcast project. AirPlay is a trademark of Apple Inc., registered in the U.S.
 and other countries.
 
+snapclient-raop was developed with the help of AI (Claude Opus 5.5).
+
 Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
