@@ -116,6 +116,12 @@ impl FakeReceiver {
     pub fn preempt(&self) {
         self.preempted.store(true, Ordering::Relaxed);
     }
+
+    /// Accepts audio again after [`preempt`](Self::preempt), for the next session. The session
+    /// that was preempted stays closed.
+    pub fn resume(&self) {
+        self.preempted.store(false, Ordering::Relaxed);
+    }
 }
 
 #[derive(Clone)]

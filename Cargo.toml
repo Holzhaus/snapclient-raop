@@ -21,4 +21,5 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [dev-dependencies]
+snapcast-proto = "=0.18.2"
 tokio = { version = "=1.54.2", features = ["io-util", "macros", "rt", "test-util", "net"] }
