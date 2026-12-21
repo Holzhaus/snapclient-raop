@@ -550,7 +550,8 @@ impl Output {
         match end {
             End::Stopped => tracing::info!("AirPlay session ended"),
             End::Preempted => tracing::info!(
-                "Another sender took over the receiver; playing again once unmuted in Snapcast"
+                "Another sender took over the receiver; playing again once unmuted in Snapcast, \
+                 or when audio returns after the stream was idle"
             ),
             End::Failed(reason) => tracing::warn!("AirPlay session failed: {reason}"),
         }

@@ -276,7 +276,8 @@ Metadata is sent as `SET_PARAMETER` with `Content-Type: application/x-dmap-tagge
 about 2 s without interrupting audio. `cidermill-airplay`'s `push_now_playing` sends no
 `RTP-Info`, so snapplay builds this request itself until the library supports it (proposed
 upstream). A refused request is logged once per session as a warning and does not end the
-session. **To verify:** the front display and album art.
+session. **Measured:** the Denon's front display only shows "AirPlay"; the metadata shows in the
+HEOS app. **To verify:** album art.
 
 ## Volume (R-23)
 
@@ -377,14 +378,31 @@ owner's approval for that session. Results of the spike of 2026-12-20, made with
 
 1. Transient pairing: works. The flags show that no PIN or password is needed.
 2. Formats and send-ahead: realtime ALAC works; a declared latency of at least 1 s is needed.
-3. Metadata: works with the `RTP-Info` header (see [Metadata](#metadata-r-21-r-22)). Front
-   display and album art not checked yet.
+3. Metadata: works with the `RTP-Info` header (see [Metadata](#metadata-r-21-r-22)). The front
+   display only shows "AirPlay"; title, artist and album show in the HEOS app. Album art not
+   checked yet.
 4. Start and TEARDOWN: from standby the receiver switches itself on and to input NET, but the
    first audio is heard only after about 13 s, so the start of a stream is lost. After TEARDOWN
    it stays on, on input NET; it neither returns to the previous input nor goes to standby.
 5. Takeover: see the Preempted state.
 6. Synchronization: the delay is deterministic (see [Scheduling](#scheduling)). Still to do: a
    comparison against a regular snapclient, and a run of an hour for drift.
+
+Results of snapplay itself on 2026-12-21, with snapserver 0.35.0 playing Navidrome's jukebox, a
+buffer of 1000 ms and `SNAPPLAY_SYNC_VOLUME_MAX=20`:
+
+- A session starts about 0.3 s after the stream starts playing, and ends within 50 ms of a mute.
+  An unmute while the stream is idle starts none (R-17, R-19).
+- Snapcast volumes of 50 % and 75 % gave HEOS volumes 12 and 18, as mapped (R-23).
+- Title, artist and album reach the HEOS now-playing data, also at a track change, which does not
+  restart the session (R-21). No album art: the stream's `artUrl` was `https`, which snapplay
+  does not fetch.
+- 30 s after the stream went idle, the session ended; it started again when audio returned
+  (R-18, R-19).
+- When another sender took over, the bridge gave way and stayed away while the stream played on.
+  Audio after the stream was idle for the timeout took the receiver back (R-20).
+- The log warned that the audio plays about 0.5 s late, as expected with this buffer (R-12).
+  Synchronization against other clients was therefore not compared.
 
 Consequences: the snapserver buffer must be at least about 1.5 s for synchronous playback, and
 `SNAPPLAY_IDLE_TIMEOUT` should not be so short that pauses repeatedly wake the receiver from
