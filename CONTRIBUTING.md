@@ -78,6 +78,19 @@ Commit messages are checked by `gitlint` in the `commit-msg` hook.
   `# frozen: vX.Y.Z` comment. Keep that format when updating (`prek autoupdate --freeze`), and
   commit hook updates as `chore(deps)` as well.
 
+## Releases
+
+Pushing a tag `vX.Y.Z` publishes the crate to crates.io and the container image to ghcr.io. The
+crate is published with [trusted publishing](https://crates.io/docs/trusted-publishing), so the
+repository holds no crates.io token.
+
+1. Set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and merge both to
+   `main`.
+2. Tag the merged commit with the same version and push the tag. The workflow fails if the tag
+   and `Cargo.toml` disagree.
+
+A version on crates.io can be yanked, but never replaced or deleted.
+
 ## Security
 
 - Never commit secrets, credentials or local configuration. `gitleaks` and
