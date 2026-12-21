@@ -71,6 +71,8 @@ pub enum Control {
     Audio {
         /// When its first frame is to be heard.
         play_time: i64,
+        /// How long it plays for each µs of audio: 1, or a little less to catch up.
+        pace: f64,
         /// The samples.
         samples: Packet,
     },
@@ -236,9 +238,13 @@ fn run(
     loop {
         loop {
             match control.try_recv() {
-                Ok(Control::Audio { play_time, samples }) => {
+                Ok(Control::Audio {
+                    play_time,
+                    pace,
+                    samples,
+                }) => {
                     if !stopping {
-                        timeline.push(play_time, samples);
+                        timeline.push_paced(play_time, pace, samples);
                     }
                 }
                 Ok(Control::Metadata(now_playing)) => metadata = Some(now_playing),

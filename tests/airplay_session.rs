@@ -80,7 +80,11 @@ async fn audio_and_volume_reach_the_receiver() {
     for n in 0..60 {
         let play_time = first + usec(n * FRAMES_PER_PACKET);
         let samples = packet(1000, -1000);
-        assert!(session.send(Control::Audio { play_time, samples }));
+        assert!(session.send(Control::Audio {
+            play_time,
+            pace: 1.0,
+            samples,
+        }));
     }
     assert!(
         receiver.wait_for(WAIT, |events| has_audio(events, 1000, -1000)),
@@ -228,7 +232,11 @@ async fn audio_is_heard_at_its_play_time() {
             samples[2 * (marked - start)] = 12_345;
         }
         let play_time = first + usec(start);
-        assert!(session.send(Control::Audio { play_time, samples }));
+        assert!(session.send(Control::Audio {
+            play_time,
+            pace: 1.0,
+            samples,
+        }));
     }
     #[allow(clippy::cast_precision_loss)]
     let intended = (first + usec(marked)) as f64 + wall_minus_steady();

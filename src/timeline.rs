@@ -31,11 +31,13 @@ const DEADBAND_USEC: f64 = 100.0;
 /// Most audio held, in microseconds of play time ahead of the read position.
 const MAX_AHEAD_USEC: f64 = 20_000_000.0;
 
-/// Contiguous audio from one play time on.
+/// Contiguous audio from one play time on, at one pace.
 #[derive(Debug)]
 struct Segment {
     /// Play time of the first frame, in microseconds of server time.
     start: f64,
+    /// Play time of one frame: [`FRAME_USEC`], or less where the audio plays faster.
+    frame_usec: f64,
     /// Interleaved stereo samples.
     samples: Vec<i32>,
 }
@@ -47,7 +49,36 @@ impl Segment {
 
     #[allow(clippy::cast_precision_loss)]
     fn end(&self) -> f64 {
-        self.start + self.frames() as f64 * FRAME_USEC
+        self.start + self.frames() as f64 * self.frame_usec
+    }
+
+    /// Whether it plays at the normal pace, frame by frame.
+    fn is_normal(&self) -> bool {
+        (self.frame_usec - FRAME_USEC).abs() < f64::EPSILON
+    }
+
+    /// The frame at `at`, which lies in the segment.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn frame_at(&self, at: f64) -> [i32; 2] {
+        let last = self.frames() - 1;
+        let frame = |index: usize| [self.samples[2 * index], self.samples[2 * index + 1]];
+        let position = ((at - self.start) / self.frame_usec).max(0.0);
+        if self.is_normal() {
+            // The nearest frame: reads at the normal pace land on frames.
+            return frame((position.round() as usize).min(last));
+        }
+        // Faster: between two frames, interpolated, so that the tempo changes without clicks.
+        let index = (position.floor() as usize).min(last);
+        let (a, b) = (frame(index), frame((index + 1).min(last)));
+        let weight = position - index as f64;
+        let mix = |a: i32, b: i32| {
+            (f64::from(a) + (f64::from(b) - f64::from(a)) * weight.clamp(0.0, 1.0)).round() as i32
+        };
+        [mix(a[0], b[0]), mix(a[1], b[1])]
     }
 }
 
@@ -85,20 +116,38 @@ impl Timeline {
     }
 
     /// Adds interleaved stereo `samples` whose first frame is to be heard at `start` µs.
-    #[allow(clippy::cast_precision_loss)]
     pub fn push(&mut self, start: i64, samples: Vec<i32>) {
+        self.push_paced(start, 1.0, samples);
+    }
+
+    /// Adds interleaved stereo `samples` whose first frame is to be heard at `start` µs, each
+    /// µs of them playing for `pace` µs: below 1, they play faster.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn push_paced(&mut self, start: i64, pace: f64, samples: Vec<i32>) {
+        if samples.len() < 2 {
+            return;
+        }
         let start = start as f64;
+        let frame_usec = FRAME_USEC * pace;
         if let Some(cursor) = self.cursor
             && start > cursor + MAX_AHEAD_USEC
         {
             return;
         }
         match self.segments.back_mut() {
-            // Continues the last segment within half a frame: one segment keeps reads exact.
-            Some(last) if (last.end() - start).abs() < FRAME_USEC / 2.0 => {
+            // Continues the last segment within half a frame at the same pace: one segment keeps
+            // reads exact.
+            Some(last)
+                if (last.end() - start).abs() < FRAME_USEC / 2.0
+                    && (last.frame_usec - frame_usec).abs() < f64::EPSILON =>
+            {
                 last.samples.extend(samples);
             }
-            _ => self.segments.push_back(Segment { start, samples }),
+            _ => self.segments.push_back(Segment {
+                start,
+                frame_usec,
+                samples,
+            }),
         }
     }
 
@@ -151,15 +200,12 @@ impl Timeline {
     }
 
     /// The frame to be heard at `at`, if there is one.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn frame_at(&self, at: f64) -> Option<[i32; 2]> {
         let segment = self.segments.iter().find(|segment| {
-            segment.start - FRAME_USEC / 2.0 <= at && at < segment.end() - FRAME_USEC / 2.0
+            let half = segment.frame_usec / 2.0;
+            segment.start - half <= at && at < segment.end() - half
         })?;
-        // Non-negative by the search above, and below the number of frames.
-        let index = ((at - segment.start) / FRAME_USEC).round().max(0.0) as usize;
-        let index = index.min(segment.frames() - 1);
-        Some([segment.samples[2 * index], segment.samples[2 * index + 1]])
+        Some(segment.frame_at(at))
     }
 }
 
@@ -260,5 +306,37 @@ mod tests {
         timeline.pull(1_000_000.0);
         timeline.push(1_000_000 + 60_000_000, numbered(0, 352));
         assert!(timeline.segments.is_empty());
+    }
+
+    #[test]
+    fn faster_audio_is_interpolated_and_ends_early() {
+        let mut timeline = Timeline::new();
+        // 1000 frames at a pace of 0.998 play 2 frames shorter, between frames past the start.
+        timeline.push_paced(1_000_000, 0.998, numbered(0, 1000));
+        let packet = left(&timeline.pull(at_frame(0)));
+        assert_eq!(packet[0], 0);
+        // Frame 352 of play time is frame 352 / 0.998 = 352.705 of the audio.
+        let next = left(&timeline.pull(at_frame(352)));
+        assert_eq!(next[0], 353);
+        let mut ramp = Timeline::new();
+        let samples: Vec<i32> = (0..1000).flat_map(|n| [n * 1000, 0]).collect();
+        ramp.push_paced(1_000_000, 0.998, samples);
+        ramp.pull(at_frame(0));
+        // Between frames 352 and 353, not the nearest of them.
+        let value = left(&ramp.pull(at_frame(352)))[0];
+        assert!((352_700..352_710).contains(&value), "{value}");
+        assert_eq!(timeline.segments[0].end(), 1_000_000.0 + 998.0 * FRAME_USEC);
+        // The next chunk, at the normal pace, follows without a gap.
+        #[allow(clippy::cast_possible_truncation)]
+        timeline.push(
+            timeline.segments[0].end().round() as i64,
+            numbered(1000, 352),
+        );
+        let packet = left(&timeline.pull(at_frame(704)));
+        assert!(
+            packet.windows(2).all(|pair| pair[1] > pair[0]),
+            "{packet:?}"
+        );
+        assert_eq!(timeline.stats().missing, 0);
     }
 }

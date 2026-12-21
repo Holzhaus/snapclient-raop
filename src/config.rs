@@ -93,8 +93,9 @@ pub struct Config {
     /// the network.
     ///
     /// `skip` leaves it out, so that the receiver stays in sync after a short dropout. `ignore`
-    /// plays it late, and the rest of the session as late. Audio that keeps arriving too late
-    /// for a second, as with a buffer too small, is also played late with `skip`.
+    /// plays it late, and the rest of the session as late. `adjust-tempo` plays it late, then
+    /// catches up by playing 0.2 % faster while audio arrives in time. Audio that keeps arriving
+    /// too late for a second, as with a buffer too small, is also played late with `skip`.
     #[arg(
         long,
         env = "SNAPPLAY_LATE_AUDIO",
@@ -255,6 +256,10 @@ mod tests {
         assert_eq!(
             parse(&["--late-audio", "skip"]).unwrap().late_audio,
             LateAudio::Skip
+        );
+        assert_eq!(
+            parse(&["--late-audio", "adjust-tempo"]).unwrap().late_audio,
+            LateAudio::AdjustTempo
         );
         assert!(parse(&["--late-audio", "drop"]).is_err());
     }
