@@ -37,7 +37,7 @@ Tested receivers:
 
 | Receiver | Firmware | Notes |
 | --- | --- | --- |
-| Denon AVR-X2800H | p20.3.139.175 | Takes about 13 s to play from standby. Stays on after a session. |
+| Denon AVR-X2800H | p20.3.139.175 | Takes about 13 s to play from standby. Stays on after a session. The front display only shows "AirPlay"; title, artist and album show in the HEOS app. |
 
 If you have tried another receiver, please open an issue or a pull request to add it here.
 
