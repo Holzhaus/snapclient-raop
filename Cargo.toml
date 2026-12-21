@@ -5,7 +5,9 @@ edition = "2024"
 description = "A Snapcast client for AirPlay 2 receivers: plays Snapcast streams on them, in sync with the other Snapcast clients"
 license = "GPL-3.0-only"
 repository = "https://github.com/Holzhaus/snapclient-raop"
-publish = false
+keywords = ["snapcast", "airplay", "raop", "audio", "multiroom"]
+categories = ["multimedia::audio", "command-line-utilities"]
+include = ["/src", "/tests", "/README.md", "/LICENSE.md"]
 
 [dependencies]
 anyhow = "1.0.105"
