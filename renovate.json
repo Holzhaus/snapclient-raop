@@ -3,7 +3,8 @@
   "description": [
     "Semantic commits match the commit conventions in CONTRIBUTING.md.",
     "minimumReleaseAge gives the ecosystem time to notice broken or malicious releases; registries without release dates are proposed without waiting instead of being held back forever.",
-    "Security fixes are merged as soon as CI passes."
+    "Security fixes are merged as soon as CI passes.",
+    "minimumReleaseAgePackageManagerSync makes cargo apply minimumReleaseAge to indirect dependencies too, which only lock file maintenance updates."
   ],
   "extends": ["config:best-practices"],
   "semanticCommits": "enabled",
@@ -11,6 +12,10 @@
   "semanticCommitScope": "deps",
   "minimumReleaseAgeBehaviour": "timestamp-optional",
   "minimumReleaseAge": "3 days",
+  "minimumReleaseAgePackageManagerSync": true,
+  "lockFileMaintenance": {
+    "automerge": true
+  },
   "vulnerabilityAlerts": {
     "automerge": true
   },
