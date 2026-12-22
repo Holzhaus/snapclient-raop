@@ -88,8 +88,10 @@ repository holds no crates.io token.
 
 1. Set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and merge both to
    `main`.
-2. Tag the merged commit with the same version and push the tag. The workflow fails if the tag
-   and `Cargo.toml` disagree.
+2. Tag the merged commit with the same version, using an annotated tag (`git tag -a`), and push
+   the tag. The workflow fails if the tag and `Cargo.toml` disagree.
+3. Approve the `Publish to crates.io` job. A GitHub release is then created from the tag message:
+   the first line is its title, the rest its notes.
 
 A version on crates.io can be yanked, but never replaced or deleted.
 
