@@ -13,6 +13,9 @@
   "minimumReleaseAgeBehaviour": "timestamp-optional",
   "minimumReleaseAge": "3 days",
   "minimumReleaseAgePackageManagerSync": true,
+  "lockFileMaintenance": {
+    "automerge": true
+  },
   "vulnerabilityAlerts": {
     "automerge": true
   },
