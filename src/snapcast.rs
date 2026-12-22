@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use snapcast_client::stream::Stream;
 use snapcast_client::{AudioFrame, ClientCommand, ClientConfig, ClientEvent, SnapClient};
 
 use crate::airplay::{self, Control, End, ServerClock, SessionHandle, Status, Target};
@@ -231,6 +232,8 @@ struct RunningClient {
     frames: mpsc::Receiver<AudioFrame>,
     task: JoinHandle<anyhow::Result<()>>,
     watchdog: ConnectWatchdog,
+    /// The client's own playback queue. See [`Self::clear_queue`].
+    queue: std::sync::Arc<std::sync::Mutex<Stream>>,
 }
 
 impl RunningClient {
@@ -244,11 +247,23 @@ impl RunningClient {
         let (mut client, events, frames) = client;
         Self {
             commands: client.command_sender(),
+            queue: std::sync::Arc::clone(&client.stream),
             events,
             frames,
             task: tokio::spawn(async move { client.run().await }),
             watchdog: ConnectWatchdog::new(Instant::now()),
         }
+    }
+
+    /// Empties the client's own playback queue.
+    ///
+    /// `snapcast-client` adds all audio to it for a player that reads it, besides sending it to
+    /// `frames`. Nothing reads it here, so it would grow for as long as audio arrives.
+    fn clear_queue(&self) {
+        self.queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -381,6 +396,7 @@ pub async fn run(
                 client = RunningClient::start(next);
             }
             Some(frame) = client.frames.recv() => {
+                client.clear_queue();
                 let format = Format { sample_rate: frame.sample_rate, channels: frame.channels };
                 if state.audio(format) {
                     tracing::info!(?format, "Receiving audio from Snapcast");
@@ -664,6 +680,8 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use snapcast_client::stream::PcmChunk;
+    use snapcast_proto::{SampleFormat, Timeval};
 
     const FORMAT: Format = Format {
         sample_rate: 48_000,
@@ -684,6 +702,21 @@ mod tests {
                 Some(now + Duration::from_secs(delay) + CONNECT_TIMEOUT)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn the_clients_own_queue_is_emptied() {
+        let client = SnapClient::new(ClientConfig::default());
+        let queue = std::sync::Arc::clone(&client.0.stream);
+        let running = RunningClient::start(client);
+        running.task.abort();
+        queue.lock().unwrap().add_chunk(PcmChunk::new(
+            Timeval::default(),
+            vec![0; 4],
+            SampleFormat::default(),
+        ));
+        running.clear_queue();
+        assert_eq!(queue.lock().unwrap().chunk_count(), 0);
     }
 
     #[test]
