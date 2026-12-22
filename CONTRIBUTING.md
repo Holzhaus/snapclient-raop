@@ -82,18 +82,21 @@ Commit messages are checked by `gitlint` in the `commit-msg` hook.
 
 ## Releases
 
-Pushing a tag `vX.Y.Z` publishes the crate to crates.io and the container image to ghcr.io. The
-crate is published with [trusted publishing](https://crates.io/docs/trusted-publishing), so the
-repository holds no crates.io token.
+[release-plz](https://release-plz.dev) keeps a pull request open with the next version and its
+changelog, based on the commit messages since the last release. To release:
 
-1. Set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and merge both to
-   `main`.
-2. Tag the merged commit with the same version, using an annotated tag (`git tag -a`), and push
-   the tag. The workflow fails if the tag and `Cargo.toml` disagree.
-3. Approve the `Publish to crates.io` job. A GitHub release is then created from the tag message:
-   the first line is its title, the rest its notes.
+1. Review the release pull request, edit `CHANGELOG.md` in it if needed, and merge it with a merge
+   commit. release-plz then tags the version, and the container image is published.
+2. Approve the `Publish to crates.io` job. It publishes the crate and then creates the GitHub
+   release with the notes from `CHANGELOG.md`.
 
-A version on crates.io can be yanked, but never replaced or deleted.
+Features and fixes raise the patch version, breaking changes the minor version. Changes to docs or
+CI alone do not start a release. When the minor version changes, update the image tag in the
+README in the release pull request.
+
+The crate is published with [trusted publishing](https://crates.io/docs/trusted-publishing), so
+the repository holds no crates.io token. A version on crates.io can be yanked, but never replaced
+or deleted.
 
 ## Security
 

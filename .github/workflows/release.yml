@@ -51,17 +51,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Create the release from the tag message
+      - name: Create the release from the changelog
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The checkout may leave only the commit, without the annotated tag's message.
-          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
-          title=$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME")
+          version=${GITHUB_REF_NAME#v}
+          notes=$(awk -v heading="## [$version]" '
+            index($0, "## [") == 1 { found = index($0, heading) == 1; next }
+            found' CHANGELOG.md)
+          if [ -z "$notes" ]; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
           options=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+          if [[ "$version" == *-* ]]; then
             options+=(--prerelease)
           fi
-          git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME" |
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$title" --notes-file - "${options[@]}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "snapclient-raop $version" \
+            --notes "$notes" "${options[@]}"

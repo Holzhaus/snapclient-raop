@@ -7,7 +7,9 @@ license = "GPL-3.0-only"
 repository = "https://github.com/Holzhaus/snapclient-raop"
 keywords = ["snapcast", "airplay", "raop", "audio", "multiroom"]
 categories = ["multimedia::audio", "command-line-utilities"]
-include = ["/src", "/tests", "/README.md", "/LICENSE.md"]
+# release-plz only proposes a release for changes to these files. Cargo.lock and Dockerfile are
+# listed so that updates of indirect dependencies and of the base image get released.
+include = ["/src", "/tests", "/Cargo.lock", "/Dockerfile", "/README.md", "/LICENSE.md"]
 
 [dependencies]
 anyhow = "1.0.105"
