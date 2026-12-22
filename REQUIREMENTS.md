@@ -105,6 +105,8 @@ Out of scope for now:
   with the prefix `SNAPCLIENT_RAOP_`.
 - **R-32** The documentation must focus on `docker` and `docker compose`.
 - **R-33** The bridge must log to standard output, with a configurable level.
+- **R-37** The bridge should offer an optional HTTP endpoint that reports whether it is stuck and
+  needs a restart. An unreachable snapserver or receiver must not count as that.
 
 ## Quality
 

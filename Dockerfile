@@ -41,7 +41,12 @@ COPY --from=builder /snapclient-raop /usr/local/bin/snapclient-raop
 # Fail the build instead of production if the binary cannot run on this base.
 RUN ["/usr/local/bin/snapclient-raop", "--version"]
 
-# The bridge only listens on ephemeral ports, which receivers learn from it, and runs with host
-# networking, so no port is exposed.
+# For the health check. Only on loopback, unless SNAPCLIENT_RAOP_HEALTH_BIND says otherwise.
+ENV SNAPCLIENT_RAOP_HEALTH_PORT=18081
+
+# Apart from the health port, the bridge only listens on ephemeral ports, which receivers learn from
+# it, and runs with host networking, so no port is exposed.
 USER 65532:65532
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/snapclient-raop", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/snapclient-raop"]

@@ -14,11 +14,14 @@
 
 //! Play a Snapcast stream on AirPlay 2 receivers.
 
+use anyhow::Context;
 use clap::Parser;
-use snapclient_raop::config::Config;
+use snapclient_raop::config::{Command, Config};
 use snapclient_raop::discovery;
+use snapclient_raop::health::{self, Health};
 use snapclient_raop::manager::{ControlLookup, Manager, SnapcastWorkers};
 use snapclient_raop::metadata::{self, ByClient};
+use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -28,6 +31,12 @@ const EVENT_BUFFER: usize = 16;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let config = Config::parse();
+    if let Some(Command::Healthcheck) = config.command {
+        return match config.health_address() {
+            Some(address) => health::check(address).await,
+            None => Ok(()),
+        };
+    }
     tracing_subscriber::fmt()
         .with_env_filter(config.log_filter())
         .init();
@@ -47,6 +56,18 @@ async fn main() -> anyhow::Result<()> {
             shutdown.cancel();
         }
     });
+
+    let health = Health::default();
+    if let Some(address) = config.health_address() {
+        let listener = TcpListener::bind(address)
+            .await
+            .with_context(|| format!("Failed to listen on {address} for health requests"))?;
+        tokio::spawn(health::serve(
+            listener,
+            health.clone(),
+            shutdown.clone().cancelled_owned(),
+        ));
+    }
 
     let (host, port) = match &config.snapserver_host {
         Some(host) => (host.clone(), config.snapserver_port),
@@ -78,6 +99,7 @@ async fn main() -> anyhow::Result<()> {
             move |name: &str| config.is_receiver_used(name)
         },
         events_tx,
+        health.register("discovery"),
         shutdown.clone().cancelled_owned(),
     );
     let manager = Manager::new(
@@ -95,11 +117,16 @@ async fn main() -> anyhow::Result<()> {
             late_audio: config.late_audio,
             idle_timeout: config.idle_timeout(),
             metadata: metadata_rx,
+            health: health.clone(),
         },
     );
     let (result, (), ()) = tokio::join!(
         discovery,
-        manager.run(events_rx, shutdown.clone().cancelled_owned()),
+        manager.run(
+            events_rx,
+            health.register("manager"),
+            shutdown.clone().cancelled_owned()
+        ),
         metadata
     );
     result

@@ -14,10 +14,11 @@
 
 //! Command-line and environment configuration.
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use clap::Parser;
 use clap::builder::BoolishValueParser;
+use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 use crate::schedule::LateAudio;
@@ -32,6 +33,16 @@ pub const DEFAULT_CONTROL_PORT: u16 = 1705;
 #[cfg(test)]
 const ENV_PREFIX: &str = "SNAPCLIENT_RAOP_";
 
+/// What to do instead of playing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum Command {
+    /// Check the health of the running snapclient-raop, and exit with 1 if it is not healthy.
+    ///
+    /// Finds it with the same options, best set as environment variables. Without a health port
+    /// there is nothing to check, which counts as healthy.
+    Healthcheck,
+}
+
 /// Play a Snapcast stream on AirPlay 2 receivers, in sync with the other Snapcast clients.
 ///
 /// Every option can also be set through the environment variable shown in its help text. All of
@@ -39,6 +50,9 @@ const ENV_PREFIX: &str = "SNAPCLIENT_RAOP_";
 #[derive(Debug, Clone, Parser)]
 #[command(version, about)]
 pub struct Config {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
     /// Hostname or IP address of the Snapcast server. Discovered with mDNS if not set.
     #[arg(long, env = "SNAPCLIENT_RAOP_SNAPSERVER_HOST")]
     pub snapserver_host: Option<String>,
@@ -139,6 +153,22 @@ pub struct Config {
     )]
     pub sync_volume_max: u16,
 
+    /// Port to serve `GET /healthz` on. Off if not set or 0.
+    ///
+    /// It answers 200, or 503 if the bridge is stuck and needs a restart. A Snapcast server or
+    /// receiver that cannot be reached does not count.
+    #[arg(long, env = "SNAPCLIENT_RAOP_HEALTH_PORT", value_name = "PORT")]
+    pub health_port: Option<u16>,
+
+    /// IP address to serve `GET /healthz` on. `0.0.0.0` means all interfaces.
+    #[arg(
+        long,
+        env = "SNAPCLIENT_RAOP_HEALTH_BIND",
+        default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST),
+        value_name = "ADDRESS"
+    )]
+    pub health_bind: IpAddr,
+
     /// Log filter, for example `info` or `snapclient_raop=debug,info`.
     #[arg(
         long,
@@ -155,6 +185,14 @@ impl Config {
     #[must_use]
     pub fn idle_timeout(&self) -> Option<Duration> {
         (self.idle_timeout > 0).then(|| Duration::from_secs(self.idle_timeout))
+    }
+
+    /// Where to serve health requests, if at all.
+    #[must_use]
+    pub fn health_address(&self) -> Option<SocketAddr> {
+        self.health_port
+            .filter(|port| *port != 0)
+            .map(|port| SocketAddr::new(self.health_bind, port))
     }
 
     /// Whether the receiver with the AirPlay name `name` is to be used.
@@ -236,6 +274,7 @@ mod tests {
         assert_eq!(config.idle_timeout(), Some(Duration::from_secs(30)));
         assert!(config.sync_volume);
         assert_eq!(config.sync_volume_max, 100);
+        assert_eq!(config.health_address(), None);
         assert_eq!(config.log, "info");
     }
 
@@ -308,6 +347,35 @@ mod tests {
         let config = parse(&["--include", "Kitchen,,Office"]).unwrap();
         assert!(config.is_receiver_used("Office"));
         assert!(!config.is_receiver_used(""));
+    }
+
+    #[test]
+    fn health_requests_are_served_on_loopback_unless_told_otherwise() {
+        let address = |args: &[&str]| parse(args).unwrap().health_address();
+        assert_eq!(address(&["--health-bind", "0.0.0.0"]), None, "no port");
+        assert_eq!(
+            address(&["--health-port", "18081"]),
+            Some(SocketAddr::from(([127, 0, 0, 1], 18081)))
+        );
+        assert_eq!(
+            address(&["--health-port", "18081", "--health-bind", "0.0.0.0"]),
+            Some(SocketAddr::from(([0, 0, 0, 0], 18081)))
+        );
+        assert_eq!(
+            address(&["--health-port", "18081", "--health-bind", "::"]),
+            Some("[::]:18081".parse().unwrap())
+        );
+        assert_eq!(address(&["--health-port", "0"]), None, "off");
+        assert!(parse(&["--health-bind", "localhost"]).is_err());
+    }
+
+    #[test]
+    fn healthcheck_is_a_subcommand() {
+        assert_eq!(parse(&[]).unwrap().command, None);
+        assert_eq!(
+            parse(&["healthcheck"]).unwrap().command,
+            Some(Command::Healthcheck)
+        );
     }
 
     #[test]

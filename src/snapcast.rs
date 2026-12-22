@@ -28,6 +28,7 @@ use crate::artwork::{self, Artwork};
 use crate::audio::{self, Converter, TimedPacket};
 use crate::control;
 use crate::discovery::Receiver;
+use crate::health::Heartbeat;
 use crate::idle::{self, IdleTimer};
 use crate::metadata::{ByClient, Metadata, client_key};
 use crate::playback::{Command, Playback};
@@ -261,6 +262,7 @@ pub async fn run(
     setup: ClientSetup,
     receiver: watch::Receiver<Receiver>,
     mut metadata: watch::Receiver<ByClient>,
+    heartbeat: &mut Heartbeat,
     shutdown: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
     let client = SnapClient::new(settings.into());
@@ -305,6 +307,10 @@ pub async fn run(
         let connect_deadline = client.watchdog.deadline;
         tokio::select! {
             () = &mut shutdown => break,
+            // Without its client, which only ends on its own if it crashed, the worker is no use.
+            () = heartbeat.due() => if !client.task.is_finished() {
+                heartbeat.beat();
+            },
             status = output.next_status() => output.status(status),
             Ok(()) = metadata.changed() => {
                 let state = metadata.borrow_and_update().get(&key).cloned().unwrap_or_default();
