@@ -94,6 +94,11 @@ configured name with `Client.SetName` once the client has connected, if it is em
 still the receiver's old AirPlay name after a rename. A name the user gave in Snapcast is kept
 (R-2).
 
+`snapcast-client` reconnects on its own, but has no timeout for connecting. If the snapserver does
+not answer at all, for example while its container is replaced, an attempt would hang until the
+kernel gives up after about two minutes. So the worker replaces a client that has not connected
+within 10 s, not counting the client's own delay before it reconnects.
+
 Before the worker connects, the DeviceManager looks the client up in `Server.GetStatus`. If that
 fails, it retries with backoff (1 s up to 60 s) and starts no worker until it has an answer:
 guessing would either mute a client the user has set up or let a new one play. If the snapserver
@@ -392,7 +397,7 @@ Actions are pinned by commit SHA and checked by zizmor. Renovate updates them.
   JSON-RPC, and plays a tone, digital silence or nothing. Worker tests run a receiver's whole
   worker between it and the fake receiver: new-client muting and naming, unmute and mute, volume,
   metadata, the idle timeout for silence, an idle stream and missing chunks, a timeout of 0,
-  takeover by another sender, and shutdown. The client needs about 5 s of time sync before
+  takeover by another sender, a server that does not answer, and shutdown. The client needs about 5 s of time sync before
   audio flows, and the AirPlay side runs on threads, so these tests run in real time, in
   parallel.
 - No test talks to devices on the network.

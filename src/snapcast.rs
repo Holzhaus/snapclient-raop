@@ -17,10 +17,11 @@
 use std::future::Future;
 use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use snapcast_client::{ClientCommand, ClientConfig, ClientEvent, SnapClient};
+use snapcast_client::{AudioFrame, ClientCommand, ClientConfig, ClientEvent, SnapClient};
 
 use crate::airplay::{self, Control, End, ServerClock, SessionHandle, Status, Target};
 use crate::artwork::{self, Artwork};
@@ -35,6 +36,12 @@ use crate::volume::airplay_db;
 
 /// How long the client may take to stop before it is aborted.
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long the client may take to connect to the Snapcast server before it is replaced.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The longest time `snapcast-client` waits before it reconnects.
+const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 
 /// How long an AirPlay session may take to stop: TEARDOWN, or a request still running.
 const SESSION_STOP_TIMEOUT: Duration = Duration::from_secs(6);
@@ -178,6 +185,70 @@ impl ClientState {
     }
 }
 
+/// Notices when the client takes too long to connect.
+///
+/// `snapcast-client` has no timeout of its own for this. A server that does not answer at all, such
+/// as a container that is being replaced, would block it until the kernel gives up, which takes
+/// about two minutes.
+#[derive(Debug)]
+struct ConnectWatchdog {
+    /// Failed or lost connections of this client. Its reconnect delay grows with them.
+    failures: u32,
+    /// When the client has taken too long, unless it is connected.
+    deadline: Option<Instant>,
+}
+
+impl ConnectWatchdog {
+    /// A client was started, and connects right away.
+    fn new(now: Instant) -> Self {
+        Self {
+            failures: 0,
+            deadline: Some(now + CONNECT_TIMEOUT),
+        }
+    }
+
+    /// The client is connected.
+    fn connected(&mut self) {
+        self.deadline = None;
+    }
+
+    /// The connection failed or was lost. The client waits a second longer after each failure
+    /// before it connects again.
+    fn disconnected(&mut self, now: Instant) {
+        self.failures = self.failures.saturating_add(1);
+        let delay = Duration::from_secs(self.failures.into()).min(MAX_RECONNECT_DELAY);
+        self.deadline = Some(now + delay + CONNECT_TIMEOUT);
+    }
+}
+
+/// A running Snapcast client.
+struct RunningClient {
+    commands: mpsc::Sender<ClientCommand>,
+    events: mpsc::Receiver<ClientEvent>,
+    frames: mpsc::Receiver<AudioFrame>,
+    task: JoinHandle<anyhow::Result<()>>,
+    watchdog: ConnectWatchdog,
+}
+
+impl RunningClient {
+    fn start(
+        client: (
+            SnapClient,
+            mpsc::Receiver<ClientEvent>,
+            mpsc::Receiver<AudioFrame>,
+        ),
+    ) -> Self {
+        let (mut client, events, frames) = client;
+        Self {
+            commands: client.command_sender(),
+            events,
+            frames,
+            task: tokio::spawn(async move { client.run().await }),
+            watchdog: ConnectWatchdog::new(Instant::now()),
+        }
+    }
+}
+
 /// Runs the receiver's Snapcast client until `shutdown` completes.
 ///
 /// The client reconnects on its own, so this only returns on shutdown or a fatal error.
@@ -192,9 +263,9 @@ pub async fn run(
     mut metadata: watch::Receiver<ByClient>,
     shutdown: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
-    let (mut client, mut events, mut frames) = SnapClient::new(settings.into());
-    let commands = client.command_sender();
-    let time = std::sync::Arc::clone(&client.time_provider);
+    let client = SnapClient::new(settings.into());
+    let time_provider = std::sync::Arc::clone(&client.0.time_provider);
+    let time = std::sync::Arc::clone(&time_provider);
     let clock: ServerClock = std::sync::Arc::new(move || {
         snapcast_client::connection::now_usec()
             + time
@@ -202,7 +273,7 @@ pub async fn run(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .diff_to_server_usec()
     });
-    let mut client_task = tokio::spawn(async move { client.run().await });
+    let mut client = RunningClient::start(client);
     tokio::pin!(shutdown);
 
     let mut state = ClientState::new(setup.new);
@@ -231,6 +302,7 @@ pub async fn run(
     loop {
         let retry_at = output.playback.retry_at();
         let idle_at = idle.deadline();
+        let connect_deadline = client.watchdog.deadline;
         tokio::select! {
             () = &mut shutdown => break,
             status = output.next_status() => output.status(status),
@@ -289,7 +361,18 @@ pub async fn run(
                     output.apply(command).await;
                 }
             }
-            Some(frame) = frames.recv() => {
+            // Events still waiting may say that the client has connected, so they go first.
+            () = sleep_until(connect_deadline), if client.events.is_empty() => {
+                tracing::warn!(
+                    "No connection to the Snapcast server within {CONNECT_TIMEOUT:?}, trying again"
+                );
+                client.task.abort();
+                let mut next = SnapClient::new(settings.into());
+                // The server clock of the output reads this one.
+                next.0.time_provider = std::sync::Arc::clone(&time_provider);
+                client = RunningClient::start(next);
+            }
+            Some(frame) = client.frames.recv() => {
                 let format = Format { sample_rate: frame.sample_rate, channels: frame.channels };
                 if state.audio(format) {
                     tracing::info!(?format, "Receiving audio from Snapcast");
@@ -311,12 +394,14 @@ pub async fn run(
                     output.apply(command).await;
                 }
             }
-            Some(event) = events.recv() => match event {
+            Some(event) = client.events.recv() => match event {
                 ClientEvent::Connected { host, port } => {
                     tracing::info!(%host, port, "Connected to Snapcast server");
+                    client.watchdog.connected();
                 }
                 ClientEvent::Disconnected { reason } => {
                     tracing::warn!(%reason, "Disconnected from Snapcast server");
+                    client.watchdog.disconnected(Instant::now());
                     state.disconnected();
                     converter = None;
                     time_synced = false;
@@ -385,12 +470,12 @@ pub async fn run(
     output.stop().await;
     // The client only handles the stop command while it is connected, not while it waits to
     // reconnect.
-    let _ = commands.send(ClientCommand::Stop).await;
-    match tokio::time::timeout(STOP_TIMEOUT, &mut client_task).await {
+    let _ = client.commands.send(ClientCommand::Stop).await;
+    match tokio::time::timeout(STOP_TIMEOUT, &mut client.task).await {
         Ok(result) => result?,
         Err(_) => {
             tracing::debug!("Snapcast client did not stop, aborting it");
-            client_task.abort();
+            client.task.abort();
             Ok(())
         }
     }
@@ -576,6 +661,22 @@ mod tests {
         sample_rate: 48_000,
         channels: 2,
     };
+
+    #[test]
+    fn connecting_is_limited_after_the_reconnect_delay() {
+        let now = Instant::now();
+        let mut watchdog = ConnectWatchdog::new(now);
+        assert_eq!(watchdog.deadline, Some(now + CONNECT_TIMEOUT));
+        watchdog.connected();
+        assert_eq!(watchdog.deadline, None, "no limit while connected");
+        for delay in (1..=30).chain([30, 30]) {
+            watchdog.disconnected(now);
+            assert_eq!(
+                watchdog.deadline,
+                Some(now + Duration::from_secs(delay) + CONNECT_TIMEOUT)
+            );
+        }
+    }
 
     #[test]
     fn known_clients_are_left_alone() {

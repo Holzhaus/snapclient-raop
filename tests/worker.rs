@@ -490,3 +490,97 @@ async fn a_receiver_taken_over_is_taken_back_only_after_an_idle_stream() {
     assert!(bridge.until(WAIT, loud_since(since)).await);
     bridge.stop().await;
 }
+
+/// Local ports of the connections to `port` on loopback that are waiting for an answer.
+#[cfg(target_os = "linux")]
+fn connecting_from(port: u16) -> Vec<String> {
+    const SYN_SENT: &str = "02";
+    let remote = format!("0100007F:{port:04X}");
+    std::fs::read_to_string("/proc/net/tcp")
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            (fields[2] == remote && fields[3] == SYN_SENT).then(|| fields[1].to_owned())
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_does_not_answer_is_tried_again() {
+    // Once its queue is full, the kernel drops further connection attempts without an answer.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(0).unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut queued = Vec::new();
+    while let Ok(stream) =
+        tokio::time::timeout(Duration::from_millis(300), TcpStream::connect(address)).await
+    {
+        queued.push(stream.unwrap());
+    }
+
+    let receiver = Receiver {
+        id: ID.to_owned(),
+        name: "Test Receiver".to_owned(),
+        addresses: vec![address.ip()],
+        port: 1,
+        model: None,
+    };
+    let settings = ClientSettings {
+        host: address.ip().to_string(),
+        port: address.port(),
+        id: receiver.id.clone(),
+        name: receiver.name.clone(),
+        control_port: address.port(),
+        sync_volume: true,
+        sync_volume_max: 50,
+        sync: true,
+        late_audio: LateAudio::Skip,
+        idle_timeout: None,
+    };
+    let (_updates, updates_rx) = watch::channel(receiver);
+    let (_metadata, metadata_rx) = watch::channel(ByClient::new());
+    let shutdown = CancellationToken::new();
+    let worker = tokio::spawn({
+        let shutdown = shutdown.clone().cancelled_owned();
+        async move {
+            let setup = ClientSetup {
+                new: false,
+                set_name: false,
+            };
+            snapcast::run(&settings, setup, updates_rx, metadata_rx, shutdown).await
+        }
+    });
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let first = connecting_from(address.port());
+    assert_eq!(first.len(), 1, "{first:?}");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let second = connecting_from(address.port());
+    assert_eq!(second.len(), 1, "the first attempt is given up: {second:?}");
+    assert_ne!(first, second, "a new attempt is made");
+
+    // With room in the queue, the new attempt succeeds.
+    drop(queued);
+    let connected = async {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut byte = [0];
+            if tokio::io::AsyncReadExt::read(&mut stream, &mut byte)
+                .await
+                .unwrap()
+                == 1
+            {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(WAIT, connected)
+        .await
+        .expect("the client says hello");
+
+    shutdown.cancel();
+    worker.await.unwrap().unwrap();
+}
