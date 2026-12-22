@@ -27,6 +27,8 @@ use mdns_sd::{ServiceDaemon, ServiceEvent};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::health::Heartbeat;
+
 /// mDNS service type of AirPlay receivers.
 pub const SERVICE_TYPE: &str = "_airplay._tcp.local.";
 
@@ -262,6 +264,7 @@ impl<F: Fn(&str) -> bool> Tracker<F> {
 pub async fn run(
     is_used: impl Fn(&str) -> bool,
     events: mpsc::Sender<Event>,
+    mut heartbeat: Heartbeat,
     shutdown: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
     let daemon = ServiceDaemon::new().context("Failed to start mDNS")?;
@@ -275,7 +278,14 @@ pub async fn run(
     loop {
         let expiry = tracker.next_expiry();
         let changes = tokio::select! {
-            () = &mut shutdown => break,
+            () = &mut shutdown => {
+                heartbeat.finish();
+                break;
+            }
+            () = heartbeat.due() => {
+                heartbeat.beat();
+                continue;
+            }
             () = async {
                 match expiry {
                     Some(deadline) => tokio::time::sleep_until(deadline).await,

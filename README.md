@@ -165,6 +165,8 @@ command-line option; `docker run --rm ghcr.io/holzhaus/snapclient-raop:0.1 --hel
 | `SNAPCLIENT_RAOP_IDLE_TIMEOUT` | `30` | Seconds of idle or silent stream before a session ends, `0` = never |
 | `SNAPCLIENT_RAOP_SYNC_VOLUME` | `true` | Apply the Snapcast volume to the receiver |
 | `SNAPCLIENT_RAOP_SYNC_VOLUME_MAX` | `100` | Receiver volume in percent that a Snapcast volume of 100 % maps to |
+| `SNAPCLIENT_RAOP_HEALTH_PORT` | `18081` in the container image, else off | Port of the health endpoint, `0` = off |
+| `SNAPCLIENT_RAOP_HEALTH_BIND` | `127.0.0.1` | IP address the health endpoint listens on, `0.0.0.0` = all interfaces |
 | `SNAPCLIENT_RAOP_LOG` | `info` | Log filter, for example `debug` or `snapclient_raop=debug,info` |
 
 Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`.
@@ -198,6 +200,14 @@ Notes:
 - **Without sync** (`SNAPCLIENT_RAOP_SYNC=false`), receivers play as soon as possible, behind the
   other clients. Use this if you only play to AirPlay receivers, or cannot raise the snapserver
   buffer.
+
+- **Health endpoint:** `GET /healthz` answers `200`, or `503` if snapclient-raop is stuck and needs
+  a restart. A snapserver or receiver that cannot be reached does not count. The container image
+  uses it for its health check, which `docker ps` shows; Docker does not restart an unhealthy
+  container on its own. In Kubernetes, use it for a liveness probe. It only listens on `127.0.0.1`
+  by default. Set `SNAPCLIENT_RAOP_HEALTH_BIND` to `0.0.0.0` for all interfaces, which with host
+  networking are those of the host. If port 18081 is taken on the host, set another
+  `SNAPCLIENT_RAOP_HEALTH_PORT`.
 
 ## Troubleshooting
 

@@ -26,6 +26,7 @@ use tracing::Instrument;
 
 use crate::control;
 use crate::discovery::{Event, Receiver};
+use crate::health::{Health, Heartbeat};
 use crate::metadata::ByClient;
 use crate::schedule::LateAudio;
 use crate::snapcast::{self, ClientSettings, ClientSetup};
@@ -119,13 +120,18 @@ impl<L: ClientLookup, F: WorkerFactory> Manager<L, F> {
     pub async fn run(
         mut self,
         mut events: mpsc::Receiver<Event>,
+        mut heartbeat: Heartbeat,
         shutdown: impl Future<Output = ()>,
     ) {
         tokio::pin!(shutdown);
         loop {
             let retry_at = self.retry_at;
             tokio::select! {
-                () = &mut shutdown => break,
+                () = &mut shutdown => {
+                    heartbeat.finish();
+                    break;
+                }
+                () = heartbeat.due() => heartbeat.beat(),
                 event = events.recv() => match event {
                     Some(event) => self.handle(event).await,
                     None => break,
@@ -263,6 +269,8 @@ pub struct SnapcastWorkers {
     pub idle_timeout: Option<Duration>,
     /// What every client's stream is playing.
     pub metadata: watch::Receiver<ByClient>,
+    /// Where the workers report that they are alive.
+    pub health: Health,
 }
 
 impl WorkerFactory for SnapcastWorkers {
@@ -281,12 +289,22 @@ impl WorkerFactory for SnapcastWorkers {
         };
         let span = tracing::info_span!("receiver", name = receiver.name);
         let metadata = self.metadata.clone();
+        let mut heartbeat = self.health.register(format!("receiver {}", receiver.name));
         WorkerHandle::spawn(receiver, move |receiver, shutdown| {
             async move {
-                if let Err(err) =
-                    snapcast::run(&settings, setup, receiver, metadata, shutdown).await
+                match snapcast::run(
+                    &settings,
+                    setup,
+                    receiver,
+                    metadata,
+                    &mut heartbeat,
+                    shutdown,
+                )
+                .await
                 {
-                    tracing::error!("Snapcast client failed: {err:#}");
+                    Ok(()) => heartbeat.finish(),
+                    // Nothing starts the worker again, so its heartbeat stays and goes stale.
+                    Err(err) => tracing::error!("Snapcast client failed: {err:#}"),
                 }
             }
             .instrument(span)
@@ -456,7 +474,11 @@ mod tests {
         let manager = Manager::new(lookup.clone(), workers.clone());
         let (events, rx) = mpsc::channel(4);
         let shutdown = CancellationToken::new();
-        let task = tokio::spawn(manager.run(rx, shutdown.clone().cancelled_owned()));
+        let task = tokio::spawn(manager.run(
+            rx,
+            Health::default().register("manager"),
+            shutdown.clone().cancelled_owned(),
+        ));
 
         events
             .send(Event::Added(receiver("ID1", "Room")))

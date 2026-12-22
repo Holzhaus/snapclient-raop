@@ -33,6 +33,7 @@ use common::fake_receiver::{Event, FakeReceiver};
 use common::fake_snapserver::{Audio, FakeSnapserver};
 use serde_json::json;
 use snapclient_raop::discovery::Receiver;
+use snapclient_raop::health::Health;
 use snapclient_raop::metadata::{self, ByClient};
 use snapclient_raop::schedule::LateAudio;
 use snapclient_raop::snapcast::{self, ClientSettings, ClientSetup};
@@ -134,7 +135,16 @@ async fn audio_plays_on_the_receiver_while_unmuted() {
                 new: true,
                 set_name: true,
             };
-            snapcast::run(&settings, setup, updates_rx, metadata_rx, shutdown).await
+            let mut heartbeat = Health::default().register("worker");
+            snapcast::run(
+                &settings,
+                setup,
+                updates_rx,
+                metadata_rx,
+                &mut heartbeat,
+                shutdown,
+            )
+            .await
         }
     });
 
@@ -247,7 +257,18 @@ impl Bridge {
         };
         let worker = tokio::spawn({
             let shutdown = shutdown.clone().cancelled_owned();
-            async move { snapcast::run(&settings, setup, updates_rx, metadata_rx, shutdown).await }
+            async move {
+                let mut heartbeat = Health::default().register("worker");
+                snapcast::run(
+                    &settings,
+                    setup,
+                    updates_rx,
+                    metadata_rx,
+                    &mut heartbeat,
+                    shutdown,
+                )
+                .await
+            }
         });
         Self {
             server,
@@ -550,7 +571,16 @@ async fn a_server_that_does_not_answer_is_tried_again() {
                 new: false,
                 set_name: false,
             };
-            snapcast::run(&settings, setup, updates_rx, metadata_rx, shutdown).await
+            let mut heartbeat = Health::default().register("worker");
+            snapcast::run(
+                &settings,
+                setup,
+                updates_rx,
+                metadata_rx,
+                &mut heartbeat,
+                shutdown,
+            )
+            .await
         }
     });
 

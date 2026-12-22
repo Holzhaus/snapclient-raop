@@ -50,6 +50,17 @@ jobs:
             echo "::error::Container exited"
             exit 1
           fi
+          docker exec smoke-test /usr/local/bin/snapclient-raop healthcheck
+          for _ in $(seq 40); do
+            health=$(docker inspect -f '{{.State.Health.Status}}' smoke-test)
+            if [ "$health" != starting ]; then break; fi
+            sleep 1
+          done
+          if [ "$health" != healthy ]; then
+            docker inspect -f '{{json .State.Health}}' smoke-test
+            echo "::error::Container is $health"
+            exit 1
+          fi
           start=$(date +%s)
           docker stop smoke-test
           elapsed=$(( $(date +%s) - start ))

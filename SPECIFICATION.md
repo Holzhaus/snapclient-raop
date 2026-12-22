@@ -342,9 +342,20 @@ Every option is a command-line flag and an environment variable.
 | `SNAPCLIENT_RAOP_IDLE_TIMEOUT` | `30` | Seconds of idle stream or silence before a session ends, 0 = never |
 | `SNAPCLIENT_RAOP_SYNC_VOLUME` | `true` | Apply the Snapcast volume to the receiver |
 | `SNAPCLIENT_RAOP_SYNC_VOLUME_MAX` | `100` | Receiver volume in percent that a Snapcast volume of 100 % is mapped to |
+| `SNAPCLIENT_RAOP_HEALTH_PORT` | off, `18081` in the image | Port for `GET /healthz`, 0 = off |
+| `SNAPCLIENT_RAOP_HEALTH_BIND` | `127.0.0.1` | IP address for `GET /healthz`, `0.0.0.0` = all interfaces |
 | `SNAPCLIENT_RAOP_LOG` | `info` | Log filter in `tracing` syntax |
 
 Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`.
+
+## Health (R-37)
+
+With `SNAPCLIENT_RAOP_HEALTH_PORT` set, as in the container image, the bridge answers `GET /healthz` over HTTP: 200, or 503
+with the names of the stuck loops. Discovery, the DeviceManager and every worker beat every 5 s from
+within their main loop, and count as stuck after 60 s without a beat, which is longer than their
+slowest step takes. A loop that ends other than by being stopped keeps its heartbeat, so it counts
+as stuck too, and so does a worker whose Snapcast client crashed. Connection problems do not stop
+the loops: the bridge retries those itself (R-24), and a restart would not help.
 
 ## Networking (R-30)
 
@@ -359,8 +370,9 @@ bridge network, and receivers connect back to the bridge for timing.
 | Audio, control | out (+ replies) | ephemeral udp |
 | Timing requests from the receiver | in | ephemeral udp, one per session |
 | Event channel from the receiver | in | ephemeral tcp, one per session |
+| Health requests, if enabled | in | configured, tcp |
 
-All ports the bridge listens on are ephemeral, so above 1024. PTP timing (ports 319 and 320) is
+All other ports the bridge listens on are ephemeral, so above 1024. PTP timing (ports 319 and 320) is
 not used.
 
 ## Container image (R-27, R-28, R-29)
@@ -373,7 +385,8 @@ not used.
 - Built for `linux/amd64` and `linux/arm64` in GitHub Actions and pushed to
   `ghcr.io/holzhaus/snapclient-raop` with an SBOM and provenance attestation. CI runs the image once
   with all restrictions before pushing.
-- No `HEALTHCHECK` needs a shell. If one is added, it is a subcommand of the binary.
+- The `HEALTHCHECK` needs no shell: it is the subcommand `healthcheck` of the binary, which asks
+  the health endpoint. Without a health port it succeeds, as there is nothing to check.
 
 ## Continuous integration
 
