@@ -155,7 +155,9 @@ impl<L: ClientLookup, F: WorkerFactory> Manager<L, F> {
             Event::Added(receiver) => {
                 tracing::info!(
                     name = receiver.name, id = receiver.id, addresses = ?receiver.addresses,
-                    model = receiver.model, "Found receiver"
+                    manufacturer = receiver.manufacturer, model = receiver.model,
+                    firmware = receiver.firmware, airplay = receiver.airplay_version,
+                    "Found receiver"
                 );
                 self.pending.insert(receiver.id.clone(), (receiver, None));
                 self.start_pending().await;
@@ -169,7 +171,7 @@ impl<L: ClientLookup, F: WorkerFactory> Manager<L, F> {
                         worker.update(receiver.clone());
                         *current = receiver;
                     } else {
-                        // The client name is only sent when the client connects.
+                        // The name is only set when the client connects.
                         let previous = current.name.clone();
                         if let Some((_, worker)) = self.running.remove(&receiver.id) {
                             worker.stop().await;
@@ -280,6 +282,7 @@ impl WorkerFactory for SnapcastWorkers {
             port: self.port,
             id: receiver.id.clone(),
             name: receiver.name.clone(),
+            software: receiver.software(),
             control_port: self.control_port,
             sync_volume: self.sync_volume,
             sync_volume_max: self.sync_volume_max,
@@ -380,6 +383,9 @@ mod tests {
             addresses: vec!["192.0.2.10".parse().unwrap()],
             port: 7000,
             model: None,
+            manufacturer: None,
+            firmware: None,
+            airplay_version: None,
         }
     }
 

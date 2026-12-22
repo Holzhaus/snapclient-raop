@@ -56,8 +56,10 @@ pub struct ClientSettings {
     pub port: u16,
     /// Client ID: the receiver's device ID.
     pub id: String,
-    /// Client name: the receiver's AirPlay name.
+    /// Configured name of the client: the receiver's AirPlay name.
     pub name: String,
+    /// What Snapcast user interfaces show as the client software.
+    pub software: String,
     /// Port of the control interface of the Snapcast server.
     pub control_port: u16,
     /// Whether the Snapcast volume is applied to the receiver (R-23).
@@ -89,7 +91,7 @@ impl From<&ClientSettings> for ClientConfig {
             host: settings.host.clone(),
             port: settings.port,
             host_id: settings.id.clone(),
-            client_name: settings.name.clone(),
+            client_name: settings.software.clone(),
             ..ClientConfig::default()
         }
     }
@@ -754,6 +756,7 @@ mod tests {
             port: 1704,
             id: "00:00:5E:00:53:01".into(),
             name: "Living Room".into(),
+            software: "Receiver/1.0 snapclient-raop/0.1.0".into(),
             control_port: 1705,
             sync_volume: true,
             sync_volume_max: 100,
@@ -763,7 +766,7 @@ mod tests {
         };
         let config = ClientConfig::from(&settings);
         assert_eq!(config.host_id, "00:00:5E:00:53:01");
-        assert_eq!(config.client_name, "Living Room");
+        assert_eq!(config.client_name, "Receiver/1.0 snapclient-raop/0.1.0");
         assert_eq!(config.port, 1704);
     }
 }
