@@ -46,6 +46,35 @@ pub struct Receiver {
     pub port: u16,
     /// The `model` from the announcement, if any.
     pub model: Option<String>,
+    /// The `manufacturer` from the announcement, if any.
+    pub manufacturer: Option<String>,
+    /// The firmware version (`fv`) from the announcement, if any.
+    pub firmware: Option<String>,
+    /// The AirPlay version (`srcvers`) from the announcement, if any.
+    pub airplay_version: Option<String>,
+}
+
+impl Receiver {
+    /// The client software of this receiver, for Snapcast user interfaces: model and firmware,
+    /// AirPlay version, and the bridge with its version, like an HTTP user agent.
+    ///
+    /// It ends in the name of the client library, because the library reports its own version as
+    /// the client's, which user interfaces show right after this.
+    #[must_use]
+    pub fn software(&self) -> String {
+        let mut parts = Vec::new();
+        match (&self.model, &self.firmware) {
+            (Some(model), Some(firmware)) => parts.push(format!("{model}/{firmware}")),
+            (Some(model), None) => parts.push(model.clone()),
+            (None, _) => {}
+        }
+        if let Some(version) = &self.airplay_version {
+            parts.push(format!("AirPlay/{version}"));
+        }
+        parts.push(concat!("snapclient-raop/", env!("CARGO_PKG_VERSION")).to_owned());
+        parts.push("snapcast-client".to_owned());
+        parts.join(" ")
+    }
 }
 
 /// Why a receiver is not used.
@@ -111,6 +140,12 @@ pub fn parse<'a>(
         return Err(Unsupported::PasswordRequired);
     }
 
+    let text = |key| {
+        txt(key)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
     let mut addresses: Vec<IpAddr> = addresses.into_iter().collect();
     addresses.sort_by_key(|address| (address.is_ipv6(), *address));
     addresses.dedup();
@@ -119,7 +154,10 @@ pub fn parse<'a>(
         name: name.to_owned(),
         addresses,
         port,
-        model: txt("model").map(str::to_owned),
+        model: text("model"),
+        manufacturer: text("manufacturer"),
+        firmware: text("fv"),
+        airplay_version: text("srcvers"),
     })
 }
 
@@ -424,6 +462,9 @@ mod tests {
             addresses: vec!["192.0.2.10".parse().unwrap()],
             port: 7000,
             model: None,
+            manufacturer: None,
+            firmware: None,
+            airplay_version: None,
         }
     }
 
@@ -510,6 +551,37 @@ mod tests {
             ),
             Err(Unsupported::NoAudio)
         );
+    }
+
+    #[test]
+    fn the_software_names_what_the_receiver_announces() {
+        const BRIDGE: &str = concat!(
+            "snapclient-raop/",
+            env!("CARGO_PKG_VERSION"),
+            " snapcast-client"
+        );
+        let software = |records: &[(&str, &str)]| {
+            let mut all = vec![
+                ("deviceid", "00:00:5E:00:53:01"),
+                ("features", AV_RECEIVER_FEATURES),
+            ];
+            all.extend(records);
+            parse("Room", [], 7000, txt(&all)).unwrap().software()
+        };
+        assert_eq!(
+            software(&[
+                ("model", "Denon AVR-X2800H"),
+                ("fv", "p20.3.139.175"),
+                ("srcvers", "366.0")
+            ]),
+            format!("Denon AVR-X2800H/p20.3.139.175 AirPlay/366.0 {BRIDGE}")
+        );
+        assert_eq!(
+            software(&[("model", "Speaker"), ("fv", " ")]),
+            format!("Speaker {BRIDGE}")
+        );
+        assert_eq!(software(&[("fv", "1.0")]), BRIDGE);
+        assert_eq!(software(&[]), BRIDGE);
     }
 
     #[test]

@@ -59,6 +59,8 @@ All dependencies are pinned with `=` versions, and `Cargo.lock` is committed.
 The DeviceManager browses `_airplay._tcp` with `mdns-sd`. From each announcement it reads:
 
 - the instance name (shown as the client name in Snapcast),
+- `manufacturer`, `model`, the firmware version `fv` and the AirPlay version `srcvers`, for the log
+  and, except for the manufacturer, the client software in Snapcast,
 - the `deviceid` TXT record (stable identifier, used for R-3),
 - the addresses and port,
 - the feature and status flags (`features`, `flags`/`sf`) and `pw`.
@@ -86,10 +88,13 @@ Each worker runs one `snapcast-client` instance with:
 
 - `host_id` = the receiver's `deviceid`, so the snapserver client ID stays the same across
   restarts (R-3),
-- `client_name` = the AirPlay name.
+- `client_name` = what the receiver and the bridge are, as far as the receiver announces it, for
+  example `Denon AVR-X2800H/p20.3.139.175 AirPlay/366.0 snapclient-raop/0.1.0 snapcast-client`.
 
-Snapserver shows `client_name` only as the client software's name; its user interfaces show the
-configured client name, or the bridge's host name if there is none. So the worker also sets the
+Snapserver takes `client_name` for the name of the client software, and user interfaces show the
+client's version after it. `snapcast-client` always reports its own version there, so the name ends
+in that library. As the name of the client itself, user interfaces show the configured client name,
+or the bridge's host name if there is none. So the worker also sets the
 configured name with `Client.SetName` once the client has connected, if it is empty, or if it is
 still the receiver's old AirPlay name after a rename. A name the user gave in Snapcast is kept
 (R-2).
