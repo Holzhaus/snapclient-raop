@@ -32,7 +32,7 @@
   "packageRules": [
     {
       "description": "Merge low-risk updates once CI passes",
-      "matchUpdateTypes": ["pin", "pinDigest", "patch"],
+      "matchUpdateTypes": ["pin", "pinDigest", "digest", "patch"],
       "automerge": true
     },
     {
