@@ -31,6 +31,10 @@ const DEADBAND_USEC: f64 = 100.0;
 /// Most audio held, in microseconds of play time ahead of the read position.
 const MAX_AHEAD_USEC: f64 = 20_000_000.0;
 
+/// Played frames a segment may hold before they are freed: a second, so that the rest is not moved
+/// for every packet.
+const MAX_PLAYED_FRAMES: usize = SAMPLE_RATE as usize;
+
 /// Contiguous audio from one play time on, at one pace.
 #[derive(Debug)]
 struct Segment {
@@ -50,6 +54,22 @@ impl Segment {
     #[allow(clippy::cast_precision_loss)]
     fn end(&self) -> f64 {
         self.start + self.frames() as f64 * self.frame_usec
+    }
+
+    /// Frees the frames played before `at`, once they are many.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn free_played(&mut self, at: f64) {
+        // The frame before `at` stays, in case it is repeated.
+        let played = ((at - self.start) / self.frame_usec - 1.0).max(0.0) as usize;
+        let played = played.min(self.frames());
+        if played > MAX_PLAYED_FRAMES {
+            self.samples.drain(..2 * played);
+            self.start += played as f64 * self.frame_usec;
+        }
     }
 
     /// Whether it plays at the normal pace, frame by frame.
@@ -196,6 +216,10 @@ impl Timeline {
         {
             self.segments.pop_front();
         }
+        // Audio without a gap is one segment, which would otherwise grow until the first gap.
+        if let Some(segment) = self.segments.front_mut() {
+            segment.free_played(next);
+        }
         packet
     }
 
@@ -252,6 +276,26 @@ mod tests {
         timeline.push(at_frame(300).round() as i64, numbered(300, 300));
         let expected: Vec<i32> = (100..452).collect();
         assert_eq!(left(&timeline.pull(at_frame(100))), expected);
+    }
+
+    #[test]
+    fn played_audio_is_freed_while_more_follows() {
+        const SECOND: usize = SAMPLE_RATE as usize;
+        let mut timeline = Timeline::new();
+        let mut pulled = 0;
+        for second in 0..60 {
+            #[allow(clippy::cast_possible_truncation)]
+            let start = at_frame(second * SECOND).round() as i64;
+            timeline.push(start, numbered(second * SECOND, SECOND));
+            while pulled + FRAMES_PER_PACKET <= (second + 1) * SECOND {
+                let expected: Vec<i32> = numbered(pulled, FRAMES_PER_PACKET);
+                assert_eq!(timeline.pull(at_frame(pulled)), expected);
+                pulled += FRAMES_PER_PACKET;
+            }
+        }
+        let held: usize = timeline.segments.iter().map(Segment::frames).sum();
+        assert!(held <= 2 * SECOND, "{held} frames held");
+        assert_eq!(timeline.stats(), Stats::default());
     }
 
     #[test]
