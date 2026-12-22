@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/Holzhaus/snapclient-raop/compare/v0.1.0...v0.1.1) - 2026-12-22
+
+### Added
+
+- *(snapcast)* Show receiver and bridge as the client software
+- *(health)* Add a health endpoint and container health check
+
+### Dependencies
+
+- *(deps)* update docker.io/library/rust:1.100-slim-trixie docker digest to bdf548b ([#27](https://github.com/Holzhaus/snapclient-raop/pull/27))
+
+### Fixed
+
+- *(snapcast)* Empty the client's unused playback queue
+- *(timeline)* Free played audio while the stream continues
+- *(snapcast)* Give up connecting to the server after 10 s
+
 ## [0.1.0](https://github.com/Holzhaus/snapclient-raop/releases/tag/v0.1.0) - 2026-12-22
 
 First release. Plays Snapcast streams on AirPlay 2 receivers, in sync
