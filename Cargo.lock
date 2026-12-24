@@ -1033,7 +1033,7 @@ dependencies = [
  "mac_address",
  "opus-decoder",
  "serde",
- "snapcast-proto",
+ "snapcast-proto 0.18.2",
  "symphonia",
  "tokio",
  "tracing",
@@ -1053,6 +1053,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "snapcast-proto"
+version = "0.19.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b4655e43b6a6032e9284bdfa06c082b1ed6e5351f9188d6662f0b48d7dee6dd"
+dependencies = [
+ "byteorder",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "snapclient-raop"
 version = "0.1.1"
 dependencies = [
@@ -1063,7 +1076,7 @@ dependencies = [
  "rubato",
  "serde_json",
  "snapcast-client",
- "snapcast-proto",
+ "snapcast-proto 0.19.1",
  "tokio",
  "tokio-util",
  "tracing",
