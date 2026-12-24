@@ -1,6 +1,6 @@
 [package]
 name = "snapclient-raop"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "A Snapcast client for AirPlay 2 receivers: plays Snapcast streams on them, in sync with the other Snapcast clients"
 license = "GPL-3.0-only"

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/Holzhaus/snapclient-raop/compare/v0.1.1...v0.1.2) - 2026-12-24
+
+### Dependencies
+
+- *(deps)* update docker.io/library/rust:1.100-slim-trixie docker digest to ad7ede6 ([#33](https://github.com/Holzhaus/snapclient-raop/pull/33))
+- *(deps)* update rust crate tokio to v1.55.0
+
 ## [0.1.1](https://github.com/Holzhaus/snapclient-raop/compare/v0.1.0...v0.1.1) - 2026-12-22
 
 ### Added
