@@ -22,4 +22,4 @@ jobs:
       # the toolchain pinned in rust-toolchain.toml for the fmt and clippy hooks.
       - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2  # v3.1.2
         with:
-          prek-version: 0.6.1
+          prek-version: v0.6.2
