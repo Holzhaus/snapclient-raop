@@ -13,7 +13,7 @@ include = ["/src", "/tests", "/Cargo.lock", "/Dockerfile", "/README.md", "/LICEN
 
 [dependencies]
 anyhow = "1.0.105"
-cidermill-airplay = "=0.8.1"
+cidermill-airplay = "=0.9.0"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 mdns-sd = "0.23.1"
 rubato = "=5.1.1"

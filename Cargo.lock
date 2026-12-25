@@ -212,9 +212,9 @@ dependencies = [
 
 [[package]]
 name = "cidermill-airplay"
-version = "0.8.1"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaf6d7b20df1b3674aac9cf4d362345f2a63defd2ceec1c584cd7caca139a373"
+checksum = "1587e4301d13142f31d43cfaf02845bb1c156e2d7231e15a1edb7f9f96ccaa71"
 dependencies = [
  "alac",
  "chacha20poly1305",
